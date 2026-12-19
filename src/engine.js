@@ -40,7 +40,7 @@ class Engine {
     return this.status();
   }
   status() {
-    const missing = this.caps ? Object.entries(F.V).filter(([, v]) => v.enc && v.enc !== 'copy' && v.enc !== 'rawvideo' && !this.caps.encoders.has(v.enc)).map(([k]) => k) : [];
+    const missing = this.caps ? Object.entries(F.V).filter(([, v]) => v.enc && v.enc !== 'copy' && v.enc !== 'rawvideo' && !this.caps.encoders.has(v.enc) && !(v.alt && this.caps.encoders.has(v.alt))).map(([k]) => k) : [];
     const missingA = this.caps ? Object.entries(F.A).filter(([, v]) => v.enc && v.enc !== 'copy' && !this.caps.encoders.has(v.enc)).map(([k]) => k) : [];
     return { ok: !!this.bin, path: this.bin && this.bin.ffmpeg, version: this.caps && this.caps.version, hw: this.caps ? this.caps.hw : [], missing, missingA, xp: this.xp, platform: process.platform };
   }

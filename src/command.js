@@ -262,7 +262,9 @@ function videoEncoder(p, caps, info) {
       if (hevc && /mov|mp4/.test(s.container)) a.push('-tag:v', 'hvc1');
       break;
     }
-    case 'av1': a.push('-c:v', 'libsvtav1', '-preset', 7); if (s.rateMode === 'quality') a.push('-crf', s.crf); else a.push('-b:v', `${s.kbps}k`); a.push('-g', gop * 4); break;
+    case 'av1':
+      if (caps && !caps.encoders.has('libsvtav1') && caps.encoders.has('libaom-av1')) { a.push('-c:v', 'libaom-av1', '-cpu-used', 6, '-row-mt', 1, ...(s.rateMode === 'quality' ? ['-crf', s.crf, '-b:v', 0] : ['-b:v', `${s.kbps}k`]), '-g', gop * 4); break; }
+      a.push('-c:v', 'libsvtav1', '-preset', 7); if (s.rateMode === 'quality') a.push('-crf', s.crf); else a.push('-b:v', `${s.kbps}k`); a.push('-g', gop * 4); break;
     case 'vp9': a.push('-c:v', 'libvpx-vp9', '-row-mt', 1, '-deadline', 'good', '-cpu-used', 3); if (s.rateMode === 'quality') a.push('-crf', s.crf, '-b:v', 0); else a.push('-b:v', `${s.kbps}k`); if (o.alpha === 'keep') a.push('-auto-alt-ref', 0, '-metadata:s:v:0', 'alpha_mode=1'); break;
     case 'xdcam': a.push('-c:v', 'mpeg2video', '-profile:v', 0, '-level:v', 2, '-b:v', '50M', '-minrate', '50M', '-maxrate', '50M', '-bufsize', 36408333, '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2, '-dc', 10, '-intra_vlc', 1, '-non_linear_quant', 1, '-qmin', 1, '-qmax', 12, '-sc_threshold', 1000000000, '-rc_max_vbv_use', 1, '-rc_min_vbv_use', 1, '-lmin', '1*QP2LAMBDA'); if (int) a.push('-flags', '+ildct+ilme', '-top', 1); break;
     case 'avci': a.push('-c:v', 'libx264', '-avcintra-class', s.vprofile, '-preset', 'medium'); if (int) a.push('-flags', '+ildct+ilme', '-x264-params', 'tff=1'); break;
@@ -296,7 +298,11 @@ function audioGraph(info, p, measured, input) {
     const m = measured && measured[i];
     if (m) pre.push(`loudnorm=I=${s.loudness}:TP=${loudTP(s)}:LRA=20:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`);
     if (+s.gain) pre.push(`volume=${+s.gain}dB`);
+    // FFmpeg 6.0 (the Mac build) loses track of the channel layout after loudnorm, so state it either side of the resampler
+    const lay = m && { 1: 'mono', 2: 'stereo', 3: '2.1', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1', 16: 'hexadecagonal' }[t.ch];
+    if (lay) pre.push(`aformat=channel_layouts=${lay}`);
     pre.push(`aresample=${t.rate}:async=1:first_pts=0`);
+    if (lay) pre.push(`aformat=channel_layouts=${lay}`);
     const head = `[${input}:a:${t.src}]${pre.join(',')}`;
     if (s.split === 'mono' && t.ch > 1) {
       graph.push(`${head},asplit=${t.ch}${Array.from({ length: t.ch }, (_, c) => `[s${i}_${c}]`).join('')}`);

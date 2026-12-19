@@ -52,7 +52,7 @@
     cineform: { name: 'GoPro CineForm', enc: 'cfhd', q: 'none', profiles: [['422', '10-bit 4:2:2', 'yuv422p10le'], ['444', '12-bit RGB', 'gbrp12le'], ['4444', '12-bit RGB + key', 'gbrap12le', true]] },
     h264: { name: 'H.264 / AVC', enc: 'libx264', q: 'crf', crf: [0, 18, 51], speed: true, hw: true, interlace: true, profiles: [['420', '8-bit 4:2:0 (plays anywhere)', 'yuv420p'], ['42010', '10-bit 4:2:0', 'yuv420p10le'], ['42210', '10-bit 4:2:2', 'yuv422p10le']] },
     h265: { name: 'H.265 / HEVC', enc: 'libx265', q: 'crf', crf: [0, 20, 51], speed: true, hw: true, profiles: [['420', '8-bit 4:2:0', 'yuv420p'], ['42010', '10-bit 4:2:0', 'yuv420p10le'], ['42210', '10-bit 4:2:2', 'yuv422p10le']] },
-    av1: { name: 'AV1', enc: 'libsvtav1', q: 'crf', crf: [1, 28, 63], profiles: [['42010', '10-bit 4:2:0', 'yuv420p10le'], ['420', '8-bit 4:2:0', 'yuv420p']] },
+    av1: { name: 'AV1', enc: 'libsvtav1', alt: 'libaom-av1', q: 'crf', crf: [1, 28, 63], profiles: [['42010', '10-bit 4:2:0', 'yuv420p10le'], ['420', '8-bit 4:2:0', 'yuv420p']] },
     vp9: { name: 'VP9', enc: 'libvpx-vp9', q: 'crf', crf: [0, 28, 63], profiles: [['420', '8-bit 4:2:0', 'yuv420p'], ['alpha', '8-bit + transparency', 'yuva420p', true]] },
     xdcam: { name: 'XDCAM HD422 (50 Mb/s)', enc: 'mpeg2video', q: 'none', interlace: true, profiles: [['50', 'MPEG-2 4:2:2 long GOP', 'yuv422p']] },
     avci: { name: 'AVC-Intra', enc: 'libx264', q: 'none', interlace: true, profiles: [['100', 'Class 100 (10-bit 4:2:2)', 'yuv422p10le'], ['50', 'Class 50 (10-bit 4:2:0)', 'yuv420p10le']] },

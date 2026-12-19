@@ -37,6 +37,8 @@ Interlaced output is built from real fields at twice the frame rate. Interlaced 
 
 - **Blackmagic RAW (.braw)** and **RED (.r3d)**: both need their maker's own decoder. Export from DaVinci Resolve first.
 
+- **Making HAP on Windows**: the FFmpeg bundled there has no HAP encoder. Point the app at a fuller FFmpeg in Settings to turn it on. The Mac version can make HAP.
+
 ## Building
 
 Every push to `main` builds the Mac `.dmg` and the Windows installer and portable `.exe`. Raise `version` in `package.json` and the workflow also publishes a Release, which installed copies can update to. See `SIGNING.md` for code signing.
@@ -56,4 +58,4 @@ npm run test:matrix      # about 500 real transcodes, takes a while
 
 ## Licence
 
-GPL-3.0-or-later. The installers include FFmpeg 6.1.1, built with GPL parts such as x264 and x265. Fonts are under the SIL Open Font Licence.
+GPL-3.0-or-later. The installers include FFmpeg (6.0 on Mac, 6.1.1 on Windows), built with GPL parts such as x264 and x265. Fonts are under the SIL Open Font Licence.

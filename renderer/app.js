@@ -98,7 +98,7 @@ function renderJob(light) {
   if (i) { $('scrub').value = i.duration ? j.t / i.duration * 1000 : 0; $('tcnow').textContent = tc(j.t, i.video ? i.video.rate.v : 25); }
   trimBar(j); if (!light || S.shown !== j.id) showFrame(j);
 }
-function xpIssue(s) { if (s.vcodec !== 'xpvc' || !S.engine || S.engine.xp.encode) return null; return S.engine.platform === 'win32' ? 'Ross’s XPression Video Codec isn’t installed on this PC. Install XPression or its codec installer, or use “ProRes 4444 for XPression”.' : 'Native XPression AVI needs Ross’s codec, which is Windows only. On a Mac, use “ProRes 4444 for XPression”, which XPression imports.'; }
+function xpIssue(s) { if (S.engine && S.engine.ok && S.engine.missing.includes(s.vcodec)) return `The FFmpeg in this version of the app can’t make ${F.V[s.vcodec].name}. You can point the app at a fuller FFmpeg in Settings.`; if (s.vcodec !== 'xpvc' || !S.engine || S.engine.xp.encode) return null; return S.engine.platform === 'win32' ? 'Ross’s XPression Video Codec isn’t installed on this PC. Install XPression or its codec installer, or use “ProRes 4444 for XPression”.' : 'Native XPression AVI needs Ross’s codec, which is Windows only. On a Mac, use “ProRes 4444 for XPression”, which XPression imports.'; }
 function renderResult(j) {
   const r = $('result'); r.hidden = !(j.state === 'done' || j.state === 'failed'); if (r.hidden) return;
   const ok = j.state === 'done'; r.className = 'result ' + (ok ? 'ok' : 'bad');

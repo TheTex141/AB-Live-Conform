@@ -1,4 +1,4 @@
-// Downloads the FFmpeg + FFprobe 6.1.1 builds that ship inside the installers.
+// Downloads the FFmpeg + FFprobe builds that ship inside the installers.
 //   node scripts/fetch-ffmpeg.js darwin-arm64 darwin-x64 win32-x64
 // Source: the GitHub release behind the widely used "ffmpeg-static" npm package, pinned to one tag.
 // To lock the exact binaries, copy the SHA-256 values this prints into scripts/ffmpeg.sha256.json.
