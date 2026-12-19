@@ -36,6 +36,7 @@ class Engine {
       const r = await run(bin.ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=640x360:r=25:d=0.2', '-pix_fmt', k === 'qsv' ? 'nv12' : 'yuv420p', '-c:v', 'h264_' + k, '-f', 'null', '-'], { timeout: 15000 });
       if (!r.failed) this.caps.hw.push(k);
     }));
+    this.caps.v60 = /^n?6\.0(\D|$)/.test(this.caps.version);
     this.caps.hwdec = process.platform === 'darwin' && this.caps.hw.includes('videotoolbox') && process.env.ABLIVE_NO_HWDEC == null;
     await this.findBridge();
     return this.status();
@@ -185,7 +186,8 @@ class Engine {
           link(ff, br); waits.push(done(br, 'bridge'));
           const r = await Promise.allSettled(waits); const bad = r[r.length - 1].status === 'rejected' ? r[r.length - 1] : r.find(x => x.status === 'rejected'); if (bad) { for (const c of job.procs) c.kill(); throw bad.reason; }
         } else {
-          const go = () => runFF(Cmd.build(info, p, { out: work, part, measured, caps, pipeIn }), pipeIn, (f, x) => report(stage, span(f), x));
+          const via = caps.v60 && p.s.container === 'mxf' && p.s.vcodec === 'prores' ? work.replace(/\.mxf$/, '.mov') : null; if (via) tmp.push(via);
+          const go = async () => { await runFF(Cmd.build(info, p, { out: via || work, viaMov: !!via, part, measured, caps, pipeIn }), pipeIn, (f, x) => report(stage, span(f), x)); if (via) await done(proc(self.bin.ffmpeg, Cmd.rewrapMxf(info, p, via, work), ['ignore', 'ignore', 'pipe']), 'ffmpeg'); };
           try { await go(); } catch (e) { if (!caps.hwdec || job.cancelled) throw e; caps = { ...caps, hwdec: false }; await go(); }
           if (p.s.vcodec === 'prores' && p.s.container === 'mov' && p.video.alpha === 'keep') fixAlphaDepth(work);
         }
@@ -211,7 +213,7 @@ const bridgeError = (e) => (String(e).match(/error=(.*)/) || [])[1] || 'The XPre
 function friendly(e) {
   const t = String(e);
   if (/No space left/i.test(t)) return 'The disk is full.';
-  if (/Permission denied|Operation not permitted|Read-only file system/i.test(t)) return 'The app isn’t allowed to write to that folder. Choose another destination.';
+  if (/Permission denied|Read-only file system/i.test(t)) return 'The app isn’t allowed to write to that folder. Choose another destination.';
   if (/No such file/i.test(t)) return 'The file or destination folder has moved or been unplugged.';
   if (/moov atom not found/i.test(t)) return 'This file was never finished (no index), so it can’t be read.';
   const l = t.split('\n').map(s => s.replace(/^\[[^\]]*\]\s*/, '').trim()).filter(s => s && !/Conversion failed|^Error (opening|while)/i.test(s));

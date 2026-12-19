@@ -282,10 +282,10 @@ function videoEncoder(p, caps, info) {
       if (caps && !caps.encoders.has('libsvtav1') && caps.encoders.has('libaom-av1')) { a.push('-c:v', 'libaom-av1', '-cpu-used', 6, '-row-mt', 1, ...(s.rateMode === 'quality' ? ['-crf', s.crf, '-b:v', 0] : ['-b:v', `${s.kbps}k`]), '-g', gop * 4); break; }
       a.push('-c:v', 'libsvtav1', '-preset', 7); if (s.rateMode === 'quality') a.push('-crf', s.crf); else a.push('-b:v', `${s.kbps}k`); a.push('-g', gop * 4); break;
     case 'vp9': a.push('-c:v', 'libvpx-vp9', '-row-mt', 1, '-deadline', 'good', '-cpu-used', 3); if (s.rateMode === 'quality') a.push('-crf', s.crf, '-b:v', 0); else a.push('-b:v', `${s.kbps}k`); if (o.alpha === 'keep') a.push('-auto-alt-ref', 0, '-metadata:s:v:0', 'alpha_mode=1'); break;
-    case 'xdcam': a.push('-c:v', 'mpeg2video', '-profile:v', 0, '-level:v', 2, '-b:v', '50M', '-minrate', '50M', '-maxrate', '50M', '-bufsize', 36408333, '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2, '-dc', 10, '-intra_vlc', 1, '-non_linear_quant', 1, '-qmin', 1, '-qmax', 12, '-sc_threshold', 1000000000, '-rc_max_vbv_use', 1, '-rc_min_vbv_use', 1, '-lmin', '1*QP2LAMBDA'); if (int) a.push('-flags', '+ildct+ilme', '-top', 1); break;
+    case 'xdcam': a.push('-c:v', 'mpeg2video', '-profile:v', 0, '-level:v', 2, '-b:v', '50M', '-minrate', '50M', '-maxrate', '50M', '-bufsize', 36408333, '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2, '-dc', 10, '-intra_vlc', 1, '-non_linear_quant', 1, '-qmin', 1, '-qmax', 12, '-sc_threshold', 1000000000, '-rc_max_vbv_use', 1, '-rc_min_vbv_use', 1, '-lmin', '1*QP2LAMBDA'); if (int) a.push('-flags', '+ildct+ilme', '-top', 1); if (caps && caps.v60) a.push('-mbd', 2); break;      // FFmpeg 6.0 on Macs smears fast movement without it
     case 'avci': a.push('-c:v', 'libx264', '-avcintra-class', s.vprofile, '-preset', 'medium'); if (int) a.push('-flags', '+ildct+ilme', '-x264-params', 'tff=1'); break;
     case 'dv': a.push('-c:v', 'dvvideo'); break;
-    case 'mpeg2': a.push('-c:v', 'mpeg2video', ...rate(), '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2); if (int) a.push('-flags', '+ildct+ilme'); break;
+    case 'mpeg2': a.push('-c:v', 'mpeg2video', ...rate(), '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2); if (int) a.push('-flags', '+ildct+ilme'); if (caps && caps.v60) a.push('-mbd', 2); break;
     case 'hap': a.push('-c:v', 'hap', '-format', s.vprofile); break;
     case 'pngv': case 's_png': a.push('-c:v', 'png', '-compression_level', s.small ? 6 : 1, '-pred', s.small && !info.video.alpha ? 'none' : 'up'); break;      // lossless either way; twice as fast, and smaller for graphics
     case 'qtrle': case 'utvideo': case 'gif': a.push('-c:v', vc.enc); break;
@@ -397,10 +397,12 @@ function build(info, p, opts) {
   }
   if (/^(mov|mp4|ipod)$/.test(p.container.mux)) a.push('-movflags', s.container === 'mov' ? '+write_colr' : '+faststart+write_colr');
   if (p.container.mux === 'avi' || p.container.mux === 'wav') a.push('-fflags', '+bitexact'), p.container.mux === 'wav' && a.push('-rf64', 'auto', '-write_bext', 1);
-  if (seq) a.push('-start_number', 0, '-f', 'image2', opts.out); else a.push('-f', p.container.mux, opts.out);
+  if (seq) a.push('-start_number', 0, '-f', 'image2', opts.out); else a.push('-f', opts.viaMov ? 'mov' : p.container.mux, opts.out);
   if (seq && au.maps.length && opts.wav) { for (const m of au.maps) a.push('-map', m); a.push(...au.args, '-f', 'wav', opts.wav); }
   return a.map(String);
 }
+// FFmpeg 6.0 (the Mac build) can't write ProRes straight into MXF, so it goes into a temporary MOV first and is then moved across untouched
+function rewrapMxf(info, p, from, out) { const tc = startTimecode(info, p); return [...BASE, '-i', from, '-map', '0:v', '-map', '0:a?', '-c', 'copy', '-r', fr(p.video.rate), ...(tc ? ['-timecode', tc] : []), '-f', 'mxf', out].map(String); }
 function startTimecode(info, p) {
   const s = p.s, o = p.video; if (s.tc === 'none') return null;
   if (s.tc === 'custom') return shiftTimecode(String(s.tcStart).replace(';', ':'), o.rate.v, o.rate, 0) || '00:00:00:00';
@@ -448,4 +450,4 @@ function describe(p) {
   return r;
 }
 
-module.exports = { plan, build, buildNativeVideo, buildNativeAudio, buildMeasure, readMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
+module.exports = { plan, build, rewrapMxf, buildNativeVideo, buildNativeAudio, buildMeasure, readMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
