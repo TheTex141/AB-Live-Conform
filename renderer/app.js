@@ -48,7 +48,7 @@ function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs =
 
 // change a setting on every selected job
 async function change(patch, keepPreset) {
-  for (const j of selected()) { if (j.state === 'running') continue; j.s = F.normalise({ ...j.s, ...patch }); if (!keepPreset) j.s.preset = null; if (j.state !== 'unreadable' && j.info) { j.state = 'ready'; j.error = null; j.result = null; } }
+  for (const j of selected()) { if (j.state === 'running') continue; j.s = F.normalise({ ...j.s, ...(typeof patch === 'function' ? patch(j) : patch) }); if (!keepPreset) j.s.preset = null; if (j.state !== 'unreadable' && j.info) { j.state = 'ready'; j.error = null; j.result = null; } }
   renderJob(true); renderPresets(); await Promise.all(selected().map(replan)); renderJob(true); renderQueue(); renderFoot();
 }
 function applyPreset(id) {
@@ -143,10 +143,22 @@ function renderPane() {
       k.push(row('Codec', sel('vcodec', c.v.map(id => opt(id, F.V[id].name, en.missing.includes(id))), s.vcodec)));
       if (vc.profiles.length > 1) k.push(row('Type', sel('vprofile', vc.profiles.map(p => opt(p[0], p[1])), s.vprofile)));
       if (s.vcodec !== 'copy' && s.vcodec !== 'none') {
-        const cur = F.rateById(s.fps) ? s.fps : s.fps === 'same' ? 'same' : 'custom';
+        // scan first: it decides what the rates mean. Interlaced rates are named by their fields, as broadcasters do (50i = 25 frames)
+        const isInt = s.scan === 'tff' || s.scan === 'bff', srcI = s.srcScan === 'auto' ? v.interlaced : s.srcScan !== 'progressive', half = { 48: '24', 50: '25', 59.94: '29.97', 60: '30' };
+        const setScan = (to) => change((x) => {                      // going to progressive keeps all the movement: 50i becomes 50p, not 25p
+          const iv = x.info && x.info.video; if (!iv) return {}; const xi = x.s.srcScan === 'auto' ? iv.interlaced : x.s.srcScan !== 'progressive', was = x.s.scan === 'tff' || x.s.scan === 'bff';
+          if (to === 'progressive') { const base = x.s.fps === 'same' ? (xi ? iv.rate : null) : was ? F.parseRate(x.s.fps) : null, dbl = base && base.v < 31 && F.snapRate(base.n * 2, base.d).id; return { scan: to, ...(dbl ? { fps: dbl } : {}) }; }
+          if (to === 'tff') return { scan: was ? x.s.scan : to, ...(half[x.s.fps] ? { fps: half[x.s.fps] } : {}) };
+          return { scan: to, ...(was ? { fps: 'same' } : {}) };
+        });
+        const sb = (id, t, dis) => el('button', { type: 'button', disabled: dis, 'data-k': 'scan=' + id, 'aria-pressed': String(id === 'tff' ? isInt : s.scan === id), onclick: () => setScan(id) }, t);
+        const pl = j.plan || {}, what = !pl.rate ? '' : pl.interlaced ? `Makes ${F.snapRate(F.parseRate(pl.rate).n * 2, F.parseRate(pl.rate).d).id}i: ${pl.rate} frames a second, each made of two fields. XPression and most programs list it as ${pl.rate}.` : `Makes ${pl.rate}p: ${pl.rate} full frames a second.`;
+        k.push(row('Scan', el('div', { class: 'seg', role: 'group' }, sb('same', `Same (${srcI ? 'i' : 'p'})`), sb('progressive', 'Progressive (p)'), sb('tff', 'Interlaced (i)', !vc.interlace)), vc.interlace ? what : `${what} ${vc.name} is progressive only.`));
+        if (isInt) k.push(row('Field order', seg('scan', [opt('tff', 'Top first (HD)'), opt('bff', 'Bottom first')], s.scan)));
+        const shown = isInt ? half[s.fps] || s.fps : s.fps, cur = F.rateById(shown) ? shown : shown === 'same' ? 'same' : 'custom';
         const rb = (id, t, w) => el('button', { type: 'button', class: w ? 'wide' : '', 'data-k': 'fps=' + id, 'aria-pressed': String(cur === id), onclick: () => id === 'custom' ? askRate() : change({ fps: id }) }, t);
-        k.push(row('Frame rate', el('div', { class: 'rates' }, rb('same', 'Same', 0), ...['23.976', '24', '25', '29.97', '30', '48', '50', '59.94', '60', '100', '119.88', '120'].map(r => rb(r, r)), rb('custom', cur === 'custom' ? s.fps + ' fps' : 'Custom', 1))));
-        k.push(row('Scan', seg('scan', [opt('same', 'Same'), opt('progressive', 'Progressive'), opt('tff', 'TFF', !vc.interlace), opt('bff', 'BFF', !vc.interlace)], s.scan), s.scan === 'tff' || s.scan === 'bff' ? 'Interlaced. Pick 25 or 50 for 50i, 29.97 or 59.94 for 59.94i.' : vc.interlace ? 'TFF and BFF are interlaced. HD is always TFF.' : `${vc.name} is progressive only.`));
+        const rates = isInt ? [['23.976', '47.95i'], ['24', '48i'], ['25', '50i'], ['29.97', '59.94i'], ['30', '60i']] : ['23.976', '24', '25', '29.97', '30', '48', '50', '59.94', '60', '100', '119.88', '120'].map(x => [x, x]);
+        k.push(row('Frame rate', el('div', { class: 'rates' }, rb('same', 'Same', 0), ...rates.map(([a, b]) => rb(a, b)), rb('custom', cur === 'custom' ? s.fps + ' fps' : 'Custom', 1)), !isInt && srcI && s.scan === 'same' && s.fps === 'same' ? 'For 50p from this 50i source, choose Progressive.'.replace(/50/g, F.snapRate(v.rate.n * 2, v.rate.d).id) : null));
         k.push(row('Conversion', sel('fpsMethod', [opt('repeat', 'Repeat or drop frames'), opt('blend', 'Blend frames'), opt('motion', 'Motion compensated (slow)'), opt('conform', 'Change speed to fit')], s.fpsMethod), { repeat: 'Sharpest. Best for graphics and for doubling or halving a rate.', blend: 'Smoother movement, slightly soft.', motion: 'Builds new in-between frames. Smoothest, but check fast or complex shots.', conform: j.plan && j.plan.speed && j.plan.speed !== 1 ? `Every frame kept. Runs at ${(j.plan.speed * 100).toFixed(2)}% speed, with sound stretched to match at the same pitch.` : 'Every frame kept, played faster or slower. Sound stays at the same pitch.' }[s.fpsMethod]));
         if (vc.hw || vc.q !== 'none' || s.vcodec === 'xpvc' && en.xp && en.xp.configure) k.push(el('div', { class: 'sep' }));
         const encs = vc.hw ? en.hw.filter(h => vc.hw === true || (vc.hw.includes(h) && en.hwProres)) : [];

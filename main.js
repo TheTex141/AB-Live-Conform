@@ -71,7 +71,7 @@ handle('files:frame', async (info, t, w) => { await ready; const b = await engin
 handle('job:plan', (info, s) => {
   const p = Cmd.plan(info, s); const d = Cmd.describe(p); let cmd = '';
   try { if (!p.errors.length) cmd = p.native ? 'ffmpeg ' + Cmd.buildNativeVideo(info, p, { caps: engine.caps }).join(' ') + '  |  vfwbridge encode …' : 'ffmpeg ' + Cmd.build(info, p, { out: 'output.' + (p.container.ext || 'seq'), caps: engine.caps }).join(' '); } catch { /* preview only */ }
-  return { ...d, notes: [...new Set(p.notes)], errors: p.errors, outDur: p.outDur, cmd, through: p.video && p.video.through, speed: p.video && p.video.speed };
+  return { ...d, notes: [...new Set(p.notes)], errors: p.errors, outDur: p.outDur, rate: p.video && p.video.rate.id, interlaced: !!(p.video && p.video.interlaced && !p.video.psf), cmd, through: p.video && p.video.through, speed: p.video && p.video.speed };
 });
 
 // ---------- output names

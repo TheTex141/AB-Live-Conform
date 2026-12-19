@@ -10,6 +10,9 @@ Formerly AB LIVE Transcoder. Converts video and audio between formats and frame 
 
 Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch folder** converts whatever lands in a folder.
 
+## Progressive and interlaced
+**Scan** on the Video tab converts either way. **Progressive (p)** turns 50i into 50p, keeping all the movement. **Interlaced (i)** turns 50p into 50i with correct fields. 50i is 25 frames a second made of 50 fields, so most programs, XPression included, list it as 25. Choosing 50 as the frame rate always means 50 full frames unless Interlaced is on.
+
 ## Export location and speed
 - **Export to** (bottom left) saves next to each source file or into any folder you choose. The last six folders stay in the list. If a drive is unplugged, the job stops with a message rather than saving somewhere unexpected.
 - **H.265 sources on a Mac** are read by the video chip, which gives the same pictures several times faster. If it fails, the processor takes over.

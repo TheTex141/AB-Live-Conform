@@ -40,6 +40,8 @@ function plan(info, raw) {
     let rate = s.fps === 'same' ? v.rate : F.parseRate(s.fps);
     if (!rate) { out.errors.push('That frame rate is not valid.'); rate = v.rate; }
     let wantInt = s.scan === 'same' ? srcInt : s.scan !== 'progressive';
+    // "50" from an interlaced source means 50 full frames, unless interlaced was asked for (or the codec's 1080 format can't run that fast)
+    if (s.scan === 'same' && srcInt && s.fps !== 'same' && rate.v > 31 && !/^(xdcam|avci|dv)$/.test(s.vcodec)) wantInt = false;
     if (s.vcodec === 'prores' && s.encoder !== 'cpu' && wantInt) { s.encoder = 'cpu'; notes.push('Interlaced ProRes needs the processor encoder, so that will be used.'); }
     if (wantInt && (!vc.interlace || s.encoder !== 'cpu' && vc.hw)) { wantInt = false; if (s.scan !== 'same' || srcInt) notes.push(`${vc.hw && s.encoder !== 'cpu' ? 'The graphics-card encoder' : vc.name} is progressive only, so the picture will be deinterlaced.`); }
     if (wantInt && rate.v > 31) rate = F.snapRate(rate.n, rate.d * 2);          // 1080i50 = 25 frames, 50 fields
@@ -108,6 +110,7 @@ function plan(info, raw) {
     if (v.hdr && s.color !== 'sdr' && !/10|12|16|64|48/.test(o.pix)) notes.push('This is an HDR source going to an 8-bit format. Set colour to “Convert HDR to SDR”.');
     if (s.fpsMethod === 'motion' && Math.abs(o.ratio - 1) > 1e-6) notes.push('Motion-compensated conversion is slow: expect several times the clip length.');
   }
+  if (out.video && s.container === 'seq') notes.push(`Picture files don’t store a frame rate. When you import this folder, set it to ${out.video.rate.id} fps, or the program will assume its own rate.`);
   // audio
   out.audio = [];
   const tracks = info.audio || [];
@@ -229,6 +232,7 @@ function videoFilters(info, p, part, caps) {          // part: 'key' renders the
     f.push(`setfield=${o.field}`);
   } else f.push('setfield=prog');
   if (/^(p[24]10|ayuv64)le$/.test(outPix)) f.push(`format=${outPix}`);             // adding bars can change the layout
+  if (s.vcodec === 'uncompressed' && s.container === 'avi' && /bgr/.test(s.vprofile)) f.push('vflip');      // these AVIs store the bottom line first (the header says so)
   if (o.pix === 'pal8') f.push('split[ga][gb];[ga]palettegen=stats_mode=diff[gp];[gb][gp]paletteuse=dither=sierra2_4a');
   return f.join(',');
 }
@@ -269,6 +273,7 @@ function videoEncoder(p, caps, info) {
         a.push('-g', gop * 2); if (hevc && o.pix === 'yuv420p10le') a.push('-profile:v', 'main10');
       }
       if (hevc && /mov|mp4/.test(s.container)) a.push('-tag:v', 'hvc1');
+      if (!hevc && s.container === 'mov') a.push('-tag:v', 'avc1');       // or FFmpeg labels interlaced 10-bit 4:2:2 as AVC-Intra and nothing can play it
       break;
     }
     case 'av1':
