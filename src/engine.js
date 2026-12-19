@@ -137,14 +137,24 @@ class Engine {
       if (p.errors.length) throw new Error(p.errors[0]);
       const pipeIn = info.video && info.video.undecodable && p.video && !p.video.copy;
       // 1. loudness is measured first, then corrected in one clean gain move
-      let measured = null; const wantLoud = p.s.loudness !== 'off' && p.audio.length && !p.copyAudio;
+      let measured = null; const levels = [];
+      const wantLoud = (p.s.loudness !== 'off' || Cmd.ceiling(p.s) != null) && p.audio.length && !p.copyAudio;
       if (wantLoud) {
         measured = [];
+        const measure = async (i, level) => {
+          const e = await done(proc(self.bin.ffmpeg, Cmd.buildMeasure(info, p, i, level), ['ignore', 'ignore', 'pipe']), 'ffmpeg');
+          let j = {}; try { j = JSON.parse(e.match(/\{[^{}]*"input_i"[^{}]*\}/)[0]); } catch { /* treated as silence */ }
+          const r = { i: parseFloat(j.input_i), tp: parseFloat(j.input_tp) }; return isFinite(r.i) && isFinite(r.tp) && r.i > -70 ? r : null;
+        };
         for (let i = 0; i < p.audio.length; i++) {
           report('Measuring loudness', 0);
-          const e = await done(proc(self.bin.ffmpeg, Cmd.buildMeasure(info, p, i), ['ignore', 'ignore', 'pipe']), 'ffmpeg');
-          const m = e.match(/\{[^{}]*"input_i"[^{}]*\}/); let j = null; try { j = JSON.parse(m[0]); } catch { /* fall through */ }
-          measured.push(j && isFinite(+j.input_i) && +j.input_i > -70 ? j : null);      // silence has no loudness to correct
+          const m = await measure(i); if (!m) { measured.push({ gain: 0, limit: false }); continue; }      // silence is left alone
+          const lv = Cmd.solveGain(p.s, m), want = Cmd.targetLUFS(p.s); let out = null;
+          if (lv.limit && want != null) {              // limiting takes a little loudness away: check the result and make it up
+            const goal = want + (+p.s.gain || 0), start = lv.gain;
+            for (let k = 0; k < 5; k++) { out = await measure(i, lv); if (!out || k === 4 || Math.abs(goal - out.i) < 0.15 || lv.gain - start >= 6) break; lv.gain = Math.min(start + 6, lv.gain + goal - out.i); }
+          }
+          measured.push(lv); levels.push({ from: m.i, peak: m.tp, gain: lv.gain, limited: lv.limit, short: out && want != null && want + (+p.s.gain || 0) - out.i > 0.5 ? out.i : null });
         }
       }
       const parts = p.video && p.video.alpha === 'pair' ? ['fill', 'key'] : [null];
@@ -179,7 +189,7 @@ class Engine {
         fs.renameSync(work, out); made.push(out);
       }
       report('Done', 1);
-      return { files: made, plan: p, seconds: (Date.now() - t0) / 1000, log: job.log };
+      return { files: made, levels, plan: p, seconds: (Date.now() - t0) / 1000, log: job.log };
     };
     async function runFF(args, pipeIn, onp) {
       const c = proc(self.bin.ffmpeg, args, [pipeIn ? 'pipe' : 'ignore', 'pipe', 'pipe']); const waits = [done(c, 'ffmpeg')];

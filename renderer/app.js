@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
 const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, next: null,
-  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, watchDir: '', watchAuto: true, lastPreset: 'xp-4444' } };
+  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -14,6 +14,9 @@ const tc = (t, fps) => { const n = Math.round(fps), f = Math.round(t * fps), s =
 const persist = () => window.tx.save({ ui: S.o, presets: S.user });
 const allPresets = () => [...F.PRESETS, ...S.user];
 const presetSettings = (id) => { const u = S.user.find(p => p.id === id); return u ? Object.assign(F.normalise(u.s), { preset: id }) : F.preset(id); };
+// settings as they will really run: the queue-wide level, when on, replaces each file's own
+const eff = (s) => S.o.norm.on ? { ...s, loudness: S.o.norm.loudness, loudT: S.o.norm.loudT, maxPeak: S.o.norm.maxPeak, gain: 0 } : s;
+const LOUD = [['-23', '−23 LUFS (EBU R 128, UK and Europe)'], ['-24', '−24 LKFS (ATSC A/85, US)'], ['-16', '−16 LUFS (podcasts)'], ['-14', '−14 LUFS (YouTube, Spotify)'], ['custom', 'My own loudness target'], ['peak', 'Match peaks to the maximum level']];
 const presetName = (id) => (allPresets().find(p => p.id === id) || {}).name || 'Custom';
 
 // ------------------------------------------------------------------ files in
@@ -37,7 +40,7 @@ async function addPaths(paths, extra) {
   }));
   renderFoot(); return fresh;
 }
-async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, j.s); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
+async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, eff(j.s)); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
 function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
 
 // change a setting on every selected job
@@ -102,10 +105,11 @@ function xpIssue(s) { if (S.engine && S.engine.ok && S.engine.missing.includes(s
 function renderResult(j) {
   const r = $('result'); r.hidden = !(j.state === 'done' || j.state === 'failed'); if (r.hidden) return;
   const ok = j.state === 'done'; r.className = 'result ' + (ok ? 'ok' : 'bad');
-  r.replaceChildren(el('b', {}, ok ? `Finished in ${clock(j.seconds)}` : 'This one didn’t finish'), el('p', {}, ok ? j.files.map(f => f.split(/[\\/]/).pop()).join(', ') + ` (${bytes(j.bytes)})` : j.error),
+  r.replaceChildren(el('b', {}, ok ? `Finished in ${clock(j.seconds)}` : 'This one didn’t finish'), el('p', {}, ok ? j.files.map(f => f.split(/[\\/]/).pop()).join(', ') + ` (${bytes(j.bytes)})${levelText(j)}` : j.error),
     el('div', { class: 'acts' }, ok ? el('button', { class: 'link', onclick: () => window.tx.reveal(j.files[0]) }, S.engine && S.engine.platform === 'darwin' ? 'Show in Finder' : 'Show in folder') : el('button', { class: 'link', onclick: () => { j.state = 'ready'; j.error = null; renderAll(); } }, 'Put back in the queue'),
       !ok && el('button', { class: 'link', onclick: () => window.tx.copy([j.error, j.detail, ...(j.log || [])].join('\n\n')) }, 'Copy error report')), ...(!ok && j.detail ? [el('pre', {}, j.detail.trim())] : []));
 }
+const levelText = (j) => (j.levels || []).map((l, n) => `. ${j.levels.length > 1 ? `Track ${n + 1} audio` : 'Audio'} was ${l.from.toFixed(1)} LUFS, changed by ${l.gain >= 0 ? '+' : '−'}${Math.abs(l.gain).toFixed(1)} dB${l.limited ? ' with peaks held at the maximum' : ''}${l.short != null ? `. It only reached ${l.short.toFixed(1)} LUFS, because going louder would break your maximum level` : ''}`).join('');
 let frameNo = 0, lastUrl = null;
 async function showFrame(j) {
   const k = ++frameNo, img = $('frame'); S.shown = j.id; $('screen').classList.toggle('key', !!(j.info && j.info.video && j.info.video.alpha));
@@ -178,8 +182,14 @@ function renderPane() {
           k.push(row('Channels', sel('channels', [opt('same', 'Same as source'), opt(1, 'Mono'), opt(2, 'Stereo'), opt(6, '5.1'), opt(8, '8 channels'), opt(16, '16 channels')], s.channels), 'Extra channels are added as silence.'));
           k.push(row('Layout', seg('split', [opt('same', 'One track'), opt('mono', 'Mono tracks', c.audio || s.vcodec === 'xpvc' || s.container === 'seq')], s.split), s.split === 'mono' ? 'Each channel gets its own track, as most broadcasters ask for.' : null));
           k.push(el('div', { class: 'sep' }));
-          k.push(row('Loudness', sel('loudness', [opt('off', 'Leave as it is'), opt('-23', '−23 LUFS (EBU R 128, UK and Europe)'), opt('-24', '−24 LKFS (ATSC A/85, US)'), opt('-16', '−16 LUFS (podcasts)'), opt('-14', '−14 LUFS (YouTube, Spotify)')], s.loudness), s.loudness !== 'off' ? 'Measured first, then corrected.' : null));
-          k.push(row('Gain (dB)', num('gain', s.gain, { min: -60, max: 60, step: 0.5 })));
+          if (S.o.norm.on) k.push(row('Loudness', el('div', {}, el('button', { class: 'link', onclick: normBox }, 'Change it for all files')), `Match audio levels is on, so every file is set to ${normText()}.`));
+          else {
+            k.push(row('Loudness', sel('loudness', [opt('off', 'Leave as it is'), ...LOUD.map(([a, b]) => opt(a, b))], s.loudness), s.loudness !== 'off' ? 'Measured first, then corrected.' : null));
+            if (s.loudness === 'custom') k.push(row('Target (LUFS)', num('loudT', s.loudT, { min: -60, max: -5, step: 0.5 })));
+            const mp = el('input', { type: 'number', min: -20, max: 0, step: 0.5, value: s.maxPeak, placeholder: s.loudness === 'off' ? 'No limit' : s.loudness === '-24' ? '-2' : '-1', 'data-k': 'maxPeak', onchange: () => change({ maxPeak: mp.value === '' ? '' : Math.max(-20, Math.min(0, +mp.value)) }) });
+            k.push(row('Max level (dB)', mp, 'Sound never goes above this (true peak, dBTP).'));
+            k.push(row('Gain (dB)', num('gain', s.gain, { min: -60, max: 60, step: 0.5 })));
+          }
         }
       }
     }
@@ -225,7 +235,7 @@ function pump() {
 }
 async function runJob(j) {
   Object.assign(j, { state: 'running', pct: 0, eta: null, stage: 'Starting', error: null, log: null, detail: '' });
-  try { const r = await call(window.tx.start, j.id, j.info, j.s, { dest: S.o.destMode === 'dir' ? S.o.dest : '', template: S.o.template, overwrite: S.o.overwrite, presetName: presetName(j.s.preset) }); Object.assign(j, r, { state: 'done', pct: 100 }); }
+  try { const r = await call(window.tx.start, j.id, j.info, eff(j.s), { dest: S.o.destMode === 'dir' ? S.o.dest : '', template: S.o.template, overwrite: S.o.overwrite, presetName: presetName(j.s.preset) }); Object.assign(j, r, { state: 'done', pct: 100 }); }
   catch (e) { if (e.message === 'Cancelled') j.state = 'ready'; else Object.assign(j, { state: 'failed', error: e.message, detail: e.detail, log: e.log }); }
   pump();
 }
@@ -241,7 +251,7 @@ function renderFoot() {
 function renderAll(light) { renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
 
 // ------------------------------------------------------------------ dialogs
-function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: 'btn red', 'data-go': 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
+function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: t === 'Turn off' ? 'btn' : 'btn red', 'data-go': t === 'Turn off' ? null : 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
 function settingsBox() {
   const en = S.engine || {}, st = el('p', {}, 'Checks GitHub for a newer version.');
   const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
@@ -250,6 +260,16 @@ function settingsBox() {
   modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
     row('FFmpeg', el('div', {}, en.ok ? `Version ${en.version}` : 'Not found'), en.path || ''), el('button', { class: 'link', onclick: async () => { S.engine = await call(window.tx.locate); engineUI(); settingsBox(); } }, 'Use a different FFmpeg'),
     row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st));
+}
+const normText = () => { const n = S.o.norm, t = n.loudness === 'custom' ? n.loudT : n.loudness; return n.loudness === 'peak' ? `peaks at ${n.maxPeak} dB`.replace('-', '−') : `${t} LUFS, max ${n.maxPeak} dB`.replace(/-/g, '−'); };
+function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}` : 'Off'; }
+function normBox() {
+  const n = S.o.norm, how = el('select', {}, LOUD.map(([v, t]) => el('option', { value: v, selected: v === n.loudness }, t)));
+  const tgt = el('input', { type: 'number', min: -60, max: -5, step: 0.5, value: n.loudT }), max = el('input', { type: 'number', min: -20, max: 0, step: 0.5, value: n.maxPeak });
+  const tr = row('Target (LUFS)', tgt, 'Closer to zero is louder.'); const show = () => { tr.hidden = how.value !== 'custom'; }; how.onchange = show; show();
+  const set = async (on) => { if (on) { const t = +tgt.value, m = +max.value; if (how.value === 'custom' && !(t >= -60 && t <= -5)) { tgt.style.borderColor = 'var(--red)'; return false; } if (max.value === '' || !(m >= -20 && m <= 0)) { max.style.borderColor = 'var(--red)'; return false; } S.o.norm = { on: true, loudness: how.value, loudT: t || -18, maxPeak: m }; } else S.o.norm = { ...n, on: false };
+    persist(); normUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); };
+  modal('Match audio levels', el('div', {}, el('p', {}, 'Every file in the queue comes out at the same loudness, including files you add later and anything from a watch folder.'), row('Level', how), tr, row('Max level (dB)', max, 'From −20 to 0. Sound never goes above this (true peak, dBTP).')), [...(n.on ? [['Turn off', () => set(false)]] : []), [n.on ? 'Update' : 'Match all files', () => set(true)]]);
 }
 window.tx.on('upd:progress', (p) => { const e = $('mbox').querySelector('p:last-of-type'); if (e && p.total) e.textContent = `Downloading ${Math.round(p.got / p.total * 100)}%`; });
 async function watchBox() {
@@ -267,7 +287,7 @@ function engineUI() {
   const on = e.xp.encode; $('xp').hidden = e.platform !== 'win32' && !on; $('xp').querySelector('.dot').classList.toggle('on', on); $('xpText').textContent = on ? 'XPression codec ready' : 'XPression codec not installed'; $('xpCfg').hidden = !(on && e.xp.configure);
 }
 const addFiles = async () => { const l = await call(window.tx.pick); if (l.length) addPaths(l); };
-$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
+$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('normBtn').onclick = normBox; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
 $('watchStop').onclick = () => { window.tx.watch(null); $('watchbar').hidden = true; };
 $('clearBtn').onclick = () => { S.jobs = S.jobs.filter(j => j.state !== 'done'); S.sel = new Set([...S.sel].filter(id => S.jobs.some(j => j.id === id))); if (!S.sel.size && S.jobs[0]) S.sel.add(S.jobs[0].id); S.lead = [...S.sel][0] || null; renderAll(); };
 $('psearch').oninput = renderPresets;
@@ -289,7 +309,7 @@ addEventListener('keydown', (e) => {
 });
 (async () => {
   const st = await call(window.tx.load); Object.assign(S.o, st.ui || {}); S.user = st.presets || []; if (!allPresets().some(p => p.id === S.o.lastPreset)) S.o.lastPreset = 'xp-4444';
-  $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
+  normUI(); $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
   S.engine = await call(window.tx.status); engineUI(); renderAll(true);
 })();
 window.__S = S; window.__add = addPaths;

@@ -10,6 +10,12 @@ Converts video and audio between formats and frame rates, on Windows and Mac. Bu
 
 Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch folder** converts whatever lands in a folder.
 
+## Matching audio levels
+
+**Match audio levels**, under the queue, brings every file to the same loudness. Choose a standard (−23 LUFS for EBU R 128, for example), your own target, or match peaks. **Max level** is the ceiling, from −20 to 0 dBTP. If a file can't reach the target without going over the maximum, the maximum wins and the app tells you.
+
+To set one file differently, leave that off and use the file's Audio tab.
+
 ## XPression AVI
 
 XPression's own codec (XPVC) belongs to Ross and only exists for Windows, so it can't be shipped inside this app.

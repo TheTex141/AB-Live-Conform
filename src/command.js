@@ -123,6 +123,8 @@ function plan(info, raw) {
       out.audio.push({ src: t.n, inCh: t.channels, ch, rate: ac.rate || +s.arate || t.rate || 48000 });
     }
   }
+  if (out.audio.length && out.copyAudio && (s.loudness !== 'off' || ceiling(s) != null)) notes.push('Copied audio can’t be normalised. Pick an audio codec on the Audio tab instead.');
+  if (s.loudness === 'custom' && !(+s.loudT >= -60 && +s.loudT <= -5)) out.errors.push('The loudness target must be between −60 and −5 LUFS.');
   if (!out.video && !out.audio.length) out.errors.push(v && !c.audio ? 'Nothing to export: video and audio are both off.' : 'There is no audio in this file to convert.');
   // trim
   const sf = v ? v.rate.v : 25;
@@ -296,10 +298,9 @@ function audioGraph(info, p, measured, input) {
   p.audio.forEach((t, i) => {
     const pre = audioPre(p, t);
     const m = measured && measured[i];
-    if (m) pre.push(`loudnorm=I=${s.loudness}:TP=${loudTP(s)}:LRA=20:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`);
-    if (+s.gain) pre.push(`volume=${+s.gain}dB`);
-    // FFmpeg 6.0 (the Mac build) loses track of the channel layout after loudnorm, so state it either side of the resampler
-    const lay = m && { 1: 'mono', 2: 'stereo', 3: '2.1', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1', 16: 'hexadecagonal' }[t.ch];
+    pre.push(...levelFilters(s, m ? m.gain : +s.gain || 0, m ? m.limit : ceiling(s) != null, t.rate));
+    // FFmpeg 6.0 (the Mac build) can lose track of the channel layout here, so state it either side of the resampler
+    const lay = (m || ceiling(s) != null) && { 1: 'mono', 2: 'stereo', 3: '2.1', 4: '4.0', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1', 16: 'hexadecagonal' }[t.ch];
     if (lay) pre.push(`aformat=channel_layouts=${lay}`);
     pre.push(`aresample=${t.rate}:async=1:first_pts=0`);
     if (lay) pre.push(`aformat=channel_layouts=${lay}`);
@@ -313,7 +314,24 @@ function audioGraph(info, p, measured, input) {
   args.push('-c:a', enc); if (ac.kbps) args.push('-b:a', `${+s.akbps || ac.kbps}k`); if (enc === 'libopus' && p.audio.some(t => t.ch > 2)) args.push('-mapping_family', 1);
   return { graph, maps, args };
 }
-const loudTP = (s) => s.loudness === '-24' ? -2 : -1;
+// ---- levels. One steady gain per track, with a true-peak limiter after it only when something would go over the maximum.
+const targetLUFS = (s) => s.loudness === 'custom' ? +s.loudT : /^-\d/.test(s.loudness) ? +s.loudness : null;
+function ceiling(s) {                               // the most the sound may reach, in dBTP (null = no limit)
+  const v = s.maxPeak === '' || s.maxPeak == null ? null : Math.max(-20, Math.min(0, +s.maxPeak));
+  return v != null && !isNaN(v) ? v : s.loudness === 'off' ? null : s.loudness === '-24' ? -2 : -1;
+}
+function levelFilters(s, gain, limit, rate) {
+  const f = []; if (Math.abs(gain) > 0.001) f.push(`volume=${gain.toFixed(3)}dB`);
+  // oversampled, so peaks between samples are caught too; 0.15 dB in hand for resampling back down
+  if (limit) f.push(`aresample=${rate * 4}`, `alimiter=limit=${Math.pow(10, (ceiling(s) - 0.15) / 20).toFixed(6)}:attack=5:release=80:level=0:latency=1`);
+  return f;
+}
+// what gain a track needs, from its measured loudness and true peak
+function solveGain(s, m) {
+  const t = targetLUFS(s), c = ceiling(s), trim = +s.gain || 0;
+  const gain = (s.loudness === 'peak' ? c - m.tp : t != null ? t - m.i : 0) + trim;
+  return { gain, limit: c != null && m.tp + gain > c + 0.01 };
+}
 function audioPre(p, t) {
   const pre = [];
   const sp = p.video && p.video.speed || 1;
@@ -385,9 +403,9 @@ function buildNativeAudio(info, p, opts) {
   const s = p.s, au = audioGraph(info, p, opts.measured, 0);
   return [...BASE, ...inputArgs(info, p, { noVideo: true }), '-filter_complex', au.graph.join(';'), '-map', au.maps[0], '-f', s.acodec === 'pcm24' ? 's24le' : 's16le', '-c:a', s.acodec === 'pcm24' ? 'pcm_s24le' : 'pcm_s16le', opts.out].map(String);
 }
-function buildMeasure(info, p, i) {
-  const t = p.audio[i], pre = audioPre(p, t);
-  return ['-hide_banner', '-nostdin', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', `[0:a:${t.src}]${[...pre, `loudnorm=I=${p.s.loudness}:TP=${loudTP(p.s)}:LRA=20:print_format=json`].join(',')}[m]`, '-map', '[m]', '-f', 'null', '-'].map(String);
+function buildMeasure(info, p, i, level) {            // level: also measure the result of a planned gain + limiter
+  const t = p.audio[i], pre = audioPre(p, t); if (level) pre.push(...levelFilters(p.s, level.gain, level.limit, t.rate), `aresample=${t.rate}`);
+  return ['-hide_banner', '-nostdin', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', `[0:a:${t.src}]${[...pre, 'loudnorm=print_format=json'].join(',')}[m]`, '-map', '[m]', '-f', 'null', '-'].map(String);
 }
 
 // ---------------------------------------------------------------- words for the interface
@@ -399,7 +417,8 @@ function describe(p) {
   } else { r.format = 'Audio'; r.codec = F.A[s.acodec].name; }
   r.container = s.container === 'seq' ? 'Sequence' : p.container.ext.toUpperCase();
   r.audio = p.audio.length ? (p.copyAudio ? 'Audio copied' : `${s.split === 'mono' ? p.audio.reduce((a, t) => a + t.ch, 0) + ' × mono' : p.audio.length > 1 ? p.audio.length + ' tracks' : `${p.audio[0].ch} ch`} ${F.A[s.acodec].name.replace(/ \(.*/, '')}`) : 'No audio';
+  const lu = targetLUFS(s); if (p.audio.length && !p.copyAudio) { if (lu != null) r.audio += ` ${lu} LUFS`; else if (s.loudness === 'peak') r.audio += ` ${ceiling(s)} dB peak`; }
   return r;
 }
 
-module.exports = { plan, build, buildNativeVideo, buildNativeAudio, buildMeasure, describe, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
+module.exports = { plan, build, buildNativeVideo, buildNativeAudio, buildMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };

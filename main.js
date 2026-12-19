@@ -84,7 +84,7 @@ handle('job:start', async (id, info, s, o) => {
   if (psb == null) psb = powerSaveBlocker.start('prevent-app-suspension');
   let j = null; j = engine.start(info, s, base, (x) => { const n = Date.now(); if (!j || n - (j.t || 0) > 200 || x.pct >= 100) { if (j) j.t = n; send('job:progress', { id, ...x }); } });
   j.base = base; jobs.set(id, j); busy = jobs.size; win.setProgressBar(0.01);
-  try { const r = await j.promise; for (const f of r.files) made.add(path.resolve(f)); return { files: r.files, seconds: r.seconds, log: r.log, bytes: r.files.reduce((a, f) => { try { const t = fs.statSync(f); return a + (t.isDirectory() ? fs.readdirSync(f).reduce((x, n) => x + fs.statSync(path.join(f, n)).size, 0) : t.size); } catch { return a; } }, 0) }; }
+  try { const r = await j.promise; for (const f of r.files) made.add(path.resolve(f)); return { files: r.files, levels: r.levels, seconds: r.seconds, log: r.log, bytes: r.files.reduce((a, f) => { try { const t = fs.statSync(f); return a + (t.isDirectory() ? fs.readdirSync(f).reduce((x, n) => x + fs.statSync(path.join(f, n)).size, 0) : t.size); } catch { return a; } }, 0) }; }
   finally { jobs.delete(id); busy = jobs.size; if (!busy && psb != null) { powerSaveBlocker.stop(psb); psb = null; } }
 });
 handle('job:cancel', (id) => { const j = jobs.get(id); if (j) j.cancel(); return !!j; });

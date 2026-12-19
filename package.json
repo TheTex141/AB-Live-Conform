@@ -1,7 +1,7 @@
 {
   "name": "ablive-transcoder",
   "productName": "AB LIVE Transcoder",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Broadcast video and audio transcoder: XPression, Blackmagic and every standard delivery format, with proper frame rate conversion",
   "author": "AB LIVE",
   "license": "GPL-3.0-or-later",

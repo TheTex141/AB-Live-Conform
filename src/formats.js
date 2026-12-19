@@ -112,7 +112,7 @@
     size: 'same', w: 1920, h: 1080, fit: 'pad', deint: 'bwdif',
     alpha: 'auto', color: 'keep',
     acodec: 'pcm24', akbps: 0, arate: 48000, channels: 'same', tracks: 'all', split: 'same',
-    loudness: 'off', gain: 0, inT: '', outT: '', tc: 'source', tcStart: '10:00:00:00'
+    loudness: 'off', loudT: -18, maxPeak: '', gain: 0, inT: '', outT: '', tc: 'source', tcStart: '10:00:00:00'
   };
   const P = (id, group, name, note, s) => ({ id, group, name, note, s });
   const PRESETS = [
