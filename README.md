@@ -47,7 +47,7 @@ Interlaced output is built from real fields at twice the frame rate. Interlaced 
 
 ## Building
 
-Every push to `main` builds the Mac `.dmg` and the Windows installer and portable `.exe`. Raise `version` in `package.json` and the workflow also publishes a Release, which installed copies can update to. See `SIGNING.md` for code signing.
+Every push to `main` builds the Mac `.dmg` and the Windows installer and portable `.exe`. Raise `version` in `package.json` and the workflow also publishes a Release, which installed copies pick up by themselves: they check on opening and every four hours, download it, and install it when the app is closed (or straight away with **Restart now**). See `SIGNING.md` for code signing.
 
 ```
 npm install

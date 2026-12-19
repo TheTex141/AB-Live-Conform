@@ -3,8 +3,8 @@ const $ = (id) => document.getElementById(id), F = window.Formats;
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter(x => x != null && x !== false)); return e; };
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
-const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, next: null,
-  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
+const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, upd: { state: 'idle' },
+  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -253,13 +253,15 @@ function renderAll(light) { renderQueue(); renderJob(light); renderPresets(); re
 // ------------------------------------------------------------------ dialogs
 function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: t === 'Turn off' ? 'btn' : 'btn red', 'data-go': t === 'Turn off' ? null : 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
 function settingsBox() {
-  const en = S.engine || {}, st = el('p', {}, 'Checks GitHub for a newer version.');
+  const en = S.engine || {}, st = el('p', {});
   const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
   const par = el('select', { onchange: () => { S.o.parallel = +par.value; persist(); pump(); } }, [1, 2, 3, 4].map(n => el('option', { value: n, selected: n === S.o.parallel }, n === 1 ? 'One at a time' : n + ' at once')));
-  const up = el('button', { class: 'btn sm', onclick: async () => { up.disabled = true; st.textContent = 'Checking…'; try { const u = await call(window.tx.checkUpdate); if (u.newer) { st.textContent = `Version ${u.latest} is available.`; up.textContent = 'Install and restart'; up.onclick = async () => { up.disabled = true; try { await call(window.tx.installUpdate); } catch (e) { st.textContent = e.message; } }; } else st.textContent = 'You have the latest version.'; } catch (e) { st.textContent = /404/.test(e.message) ? 'No release has been published yet.' : 'Couldn’t check for updates. Are you online?'; } up.disabled = false; } }, 'Check for updates');
+  const up = el('button', { class: 'btn sm' }); st.id = 'updText'; up.id = 'updBtn'; up.onclick = () => S.upd.state === 'ready' ? installUpdate() : S.upd.state === 'manual' ? window.tx.openUrl(S.upd.url) : window.tx.checkUpdate();
+  const au = el('input', { type: 'checkbox', checked: S.o.autoUpdate, onchange: () => { S.o.autoUpdate = au.checked; persist(); if (au.checked) window.tx.checkUpdate(); } });
   modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
     row('FFmpeg', el('div', {}, en.ok ? `Version ${en.version}` : 'Not found'), en.path || ''), el('button', { class: 'link', onclick: async () => { S.engine = await call(window.tx.locate); engineUI(); settingsBox(); } }, 'Use a different FFmpeg'),
-    row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st));
+    row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st, el('label', { class: 'chk' }, au, 'Update automatically')));
+  updateUI();
 }
 const normText = () => { const n = S.o.norm, t = n.loudness === 'custom' ? n.loudT : n.loudness; return n.loudness === 'peak' ? `peaks at ${n.maxPeak} dB`.replace('-', '−') : `${t} LUFS, max ${n.maxPeak} dB`.replace(/-/g, '−'); };
 function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}` : 'Off'; }
@@ -271,7 +273,15 @@ function normBox() {
     persist(); normUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); };
   modal('Match audio levels', el('div', {}, el('p', {}, 'Every file in the queue comes out at the same loudness, including files you add later and anything from a watch folder.'), row('Level', how), tr, row('Max level (dB)', max, 'From −20 to 0. Sound never goes above this (true peak, dBTP).')), [...(n.on ? [['Turn off', () => set(false)]] : []), [n.on ? 'Update' : 'Match all files', () => set(true)]]);
 }
-window.tx.on('upd:progress', (p) => { const e = $('mbox').querySelector('p:last-of-type'); if (e && p.total) e.textContent = `Downloading ${Math.round(p.got / p.total * 100)}%`; });
+async function installUpdate() { try { await call(window.tx.installUpdate); } catch (e) { $('toast').hidden = true; modal('Update', e.message); } }
+function updateUI() {
+  const u = S.upd, t = { idle: 'Not checked yet.', checking: 'Checking…', latest: 'You have the latest version.', downloading: `Downloading version ${u.version}, ${u.pct || 0}%`, ready: `Version ${u.version} is ready. ${S.o.autoUpdate ? 'It installs when you close the app, or you can restart now.' : 'Restart to install it.'}`, manual: `Version ${u.version} is available. ${u.why}`, error: u.error }[u.state];
+  if ($('updText')) { $('updText').textContent = t; $('updBtn').textContent = u.state === 'ready' ? 'Restart and update' : u.state === 'manual' ? 'Open download page' : 'Check for updates'; $('updBtn').disabled = ['checking', 'downloading'].includes(u.state); }
+  const show = ['ready', 'manual'].includes(u.state) && S.hideUpd !== u.version; $('toast').hidden = !show; if (!show) return;
+  $('toast').replaceChildren(el('b', {}, `Version ${u.version} is ${u.state === 'ready' ? 'ready' : 'available'}`), el('p', {}, u.state === 'ready' ? (S.o.autoUpdate ? 'It will install when you close the app.' : 'Restart to install it.') : u.why),
+    el('div', {}, el('button', { class: 'btn sm red', onclick: () => u.state === 'ready' ? installUpdate() : window.tx.openUrl(u.url) }, u.state === 'ready' ? 'Restart now' : 'Open download page'), el('button', { class: 'btn sm', onclick: () => { S.hideUpd = u.version; updateUI(); } }, 'Later')));
+}
+window.tx.on('upd:state', (u) => { S.upd = u; updateUI(); });
 async function watchBox() {
   let dir = S.o.watchDir; const path = el('button', { class: 'path', onclick: async () => { const d = await call(window.tx.folder, 'Choose a folder to watch'); if (d) { dir = d; path.textContent = '\u200e' + d; } } }, '\u200e' + (dir || 'Choose a folder'));
   const ps = el('select', {}, allPresets().map(p => el('option', { value: p.id, selected: p.id === (S.o.watchPreset || S.o.lastPreset) }, `${p.group || 'Yours'}: ${p.name}`)));
@@ -310,6 +320,7 @@ addEventListener('keydown', (e) => {
 (async () => {
   const st = await call(window.tx.load); Object.assign(S.o, st.ui || {}); S.user = st.presets || []; if (!allPresets().some(p => p.id === S.o.lastPreset)) S.o.lastPreset = 'xp-4444';
   normUI(); $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
+  S.upd = await call(window.tx.updateState); updateUI();
   S.engine = await call(window.tx.status); engineUI(); renderAll(true);
 })();
 window.__S = S; window.__add = addPaths;

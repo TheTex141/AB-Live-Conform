@@ -60,6 +60,9 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WIN_CERT_PFX }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+      - name: Perform a real update with the new installer
+        run: node test/update.js
+        timeout-minutes: 12
       - uses: actions/upload-artifact@v4
         with:
           name: Transcoder-${{ runner.os }}

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, net, clipboard, powerSaveBlocker, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, net, clipboard, powerSaveBlocker, powerMonitor, Notification } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os');
 const { Engine, SEQ_EXT, findSequence } = require('./src/engine');
 const Cmd = require('./src/command');
@@ -117,11 +117,46 @@ handle('watch:set', (dir) => {
 });
 
 // ---------- updates (GitHub Releases, same as the other AB LIVE apps)
-let upd = null;
-handle('upd:check', async () => { upd = await updater.checkLatest((u, o) => net.fetch(u, o), app.getVersion()); return upd; });
-handle('upd:install', async () => {
-  if (!upd || !upd.asset) throw new Error('There is no installer for this computer in the latest release.');
+// Looks shortly after opening and every four hours, downloads quietly, then installs on request or when the app is next closed.
+let upd = { state: 'idle' }, staged = null, installing = false, checking = null;
+const updDir = () => path.join(app.getPath('userData'), 'updates');
+const setUpd = (x) => { upd = { ...upd, ...x }; send('upd:state', upd); return upd; };
+const fetcher = (u, o) => net.fetch(u, o);
+const autoOn = () => (loadSettings().ui || {}).autoUpdate !== false;
+async function checkUpdates() {
+  if (staged) return upd; if (checking) return checking;
+  checking = (async () => {
+    try {
+      setUpd({ state: 'checking', error: null });
+      const r = await updater.checkLatest(fetcher, app.getVersion()), fl = updater.flavour();
+      if (!r.newer) { fs.rmSync(updDir(), { recursive: true, force: true }); return setUpd({ state: 'latest' }); }
+      const why = r.asset ? updater.blocked(app, fl) : 'The installer for this computer isn\u2019t ready yet.';
+      if (why) return setUpd({ state: 'manual', version: r.latest, why, url: r.url });
+      fs.mkdirSync(updDir(), { recursive: true }); const f = path.join(updDir(), r.asset.name);
+      for (const n of fs.readdirSync(updDir())) if (n !== r.asset.name) fs.rmSync(path.join(updDir(), n), { force: true });
+      if (!updater.verify(f, r.asset)) {
+        setUpd({ state: 'downloading', version: r.latest, pct: 0 });
+        await updater.download(fetcher, r.asset.url, f, (p) => { const pct = p.total ? Math.round(p.got / p.total * 100) : 0; if (pct !== upd.pct) setUpd({ pct }); });
+        if (!updater.verify(f, r.asset)) { fs.rmSync(f, { force: true }); throw new Error('The download was damaged. It will be tried again later.'); }
+      }
+      staged = f; return setUpd({ state: 'ready', version: r.latest });
+    } catch (e) { return setUpd({ state: 'error', error: /404/.test(e.message) ? 'No release has been published yet.' : /damaged/.test(e.message) ? e.message : 'Couldn\u2019t reach GitHub. Are you online?' }); }
+    finally { checking = null; }
+  })();
+  return checking;
+}
+function applyUpdate(relaunch) { if (!staged || installing) return; installing = true; updater.install(staged, app, updater.flavour(), relaunch); }
+handle('upd:check', () => checkUpdates());
+handle('upd:state', () => upd);
+handle('upd:install', () => {
+  if (!staged) throw new Error('The update hasn\u2019t finished downloading yet.');
   if (busy) throw new Error('Wait for the current transcode to finish first.');
-  const f = path.join(os.tmpdir(), upd.asset.name); await updater.download((u, o) => net.fetch(u, o), upd.asset.url, f, (p) => send('upd:progress', p));
-  const r = updater.install(f, app, updater.flavour()); if (r.mode === 'restart') setTimeout(() => app.quit(), 400); else shell.showItemInFolder(f); return r;
+  applyUpdate(true); setTimeout(() => app.quit(), 300); return true;
 });
+app.whenReady().then(() => {
+  if (!app.isPackaged && !process.env.ABLIVE_TEST_UPDATES) return;
+  const tick = () => { if (autoOn()) checkUpdates(); }; setTimeout(tick, 5000); setInterval(tick, 4 * 3600e3);
+  powerMonitor.on('shutdown', () => { staged = null; });             // never start replacing files while the computer is turning off
+  win.on('session-end', () => { staged = null; });
+});
+app.on('will-quit', () => { if (autoOn()) try { applyUpdate(false); } catch { /* it will be offered again next time */ } });
