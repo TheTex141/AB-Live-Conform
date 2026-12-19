@@ -1,4 +1,4 @@
-name: Build Transcoder
+name: Build Conform
 # Builds a universal macOS .dmg (Apple Silicon + Intel in one) and the Windows installer + portable .exe.
 # Every push to main builds. If package.json has a version with no release yet,
 # the installers are published as a GitHub Release tagged v<version>.
@@ -62,10 +62,11 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
       - name: Perform a real update with the new installer
         run: node test/update.js
+        env: { GH_TOKEN: '${{ github.token }}' }
         timeout-minutes: 12
       - uses: actions/upload-artifact@v4
         with:
-          name: Transcoder-${{ runner.os }}
+          name: Conform-${{ runner.os }}
           path: |
             dist/*.dmg
             dist/*.exe
@@ -92,7 +93,7 @@ jobs:
         with:
           tag_name: ${{ steps.v.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: AB LIVE Transcoder ${{ steps.v.outputs.tag }}
+          name: AB LIVE Conform ${{ steps.v.outputs.tag }}
           files: out/*
           generate_release_notes: true
           body: |
@@ -105,5 +106,5 @@ jobs:
 
             **If this build isn't signed yet:**
             - **Chrome** – Downloads → click the file → **Keep**.
-            - **Mac** – open it once, click Done, then System Settings → Privacy & Security → **Open Anyway**. Or run `xattr -cr "/Applications/AB LIVE Transcoder.app"` in Terminal.
+            - **Mac** – open it once, click Done, then System Settings → Privacy & Security → **Open Anyway**. Or run `xattr -cr "/Applications/AB LIVE Conform.app"` in Terminal.
             - **Windows** – SmartScreen → **More info → Run anyway**.

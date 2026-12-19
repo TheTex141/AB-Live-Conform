@@ -5,6 +5,12 @@ const { Engine, SEQ_EXT, findSequence } = require('./src/engine');
 const Cmd = require('./src/command');
 const updater = require('./src/updater');
 
+// This app was called AB LIVE Transcoder until 1.3: bring settings and saved presets across the first time it runs under the new name
+(() => {
+  const now = app.getPath('userData'), old = path.join(path.dirname(now), 'AB LIVE Transcoder');
+  if (path.basename(now) !== 'AB LIVE Conform') return;
+  try { if (!fs.existsSync(path.join(now, 'settings.json'))) for (const f of ['settings.json', 'xpvc-settings.bin']) if (fs.existsSync(path.join(old, f))) { fs.mkdirSync(now, { recursive: true }); fs.copyFileSync(path.join(old, f), path.join(now, f)); } } catch { /* start fresh */ }
+})();
 let win, engine, ready, psb = null, busy = 0;
 const jobs = new Map();
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
@@ -14,7 +20,7 @@ const send = (ch, d) => { if (win && !win.isDestroyed()) win.webContents.send(ch
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1480, height: 940, minWidth: 1120, minHeight: 700, backgroundColor: '#06080C', title: 'AB LIVE Transcoder',
+    width: 1480, height: 940, minWidth: 1120, minHeight: 700, backgroundColor: '#06080C', title: 'AB LIVE Conform',
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
@@ -88,7 +94,7 @@ handle('job:start', async (id, info, s, o) => {
   finally { jobs.delete(id); busy = jobs.size; if (!busy && psb != null) { powerSaveBlocker.stop(psb); psb = null; } }
 });
 handle('job:cancel', (id) => { const j = jobs.get(id); if (j) j.cancel(); return !!j; });
-handle('app:busy', (frac, doneMsg) => { if (win) win.setProgressBar(frac == null ? -1 : frac); if (doneMsg && !win.isFocused() && Notification.isSupported()) new Notification({ title: 'AB LIVE Transcoder', body: doneMsg }).show(); return true; });
+handle('app:busy', (frac, doneMsg) => { if (win) win.setProgressBar(frac == null ? -1 : frac); if (doneMsg && !win.isFocused() && Notification.isSupported()) new Notification({ title: 'AB LIVE Conform', body: doneMsg }).show(); return true; });
 
 handle('dialog:folder', async (title) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
 handle('shell:reveal', (f) => { shell.showItemInFolder(f); return true; });

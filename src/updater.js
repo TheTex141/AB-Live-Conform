@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const REPO = 'TheTex141/AB-Live-Transcoder';
+const REPO = 'TheTex141/AB-Live-Conform';
 
 function parseVer(v) {
   const m = String(v || '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
@@ -35,7 +35,7 @@ function pickAsset(assets, fl) {
 
 async function checkLatest(fetchFn, current) {
   const res = await fetchFn(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AB-LIVE-Transcoder' }, cache: 'no-store'
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AB-LIVE-Conform' }, cache: 'no-store'
   });
   if (!res.ok) throw new Error(`GitHub returned ${res.status} while checking for updates`);
   const rel = await res.json();
@@ -86,7 +86,7 @@ function verify(file, asset) {                       // right size, and the same
 // null when this copy can replace itself, otherwise the reason it can't
 function blocked(app, fl) {
   const writable = (d) => { try { fs.accessSync(d, fs.constants.W_OK); return true; } catch { return false; } };
-  if (fl === 'mac') { const b = path.resolve(app.getPath('exe'), '..', '..', '..'); return b.endsWith('.app') && !/AppTranslocation|^\/Volumes\//.test(b) && writable(path.dirname(b)) ? null : 'Move AB LIVE Transcoder to your Applications folder so it can update itself.'; }
+  if (fl === 'mac') { const b = path.resolve(app.getPath('exe'), '..', '..', '..'); return b.endsWith('.app') && !/AppTranslocation|^\/Volumes\//.test(b) && writable(path.dirname(b)) ? null : 'Move AB LIVE Conform to your Applications folder so it can update itself.'; }
   if (fl === 'win-portable') return writable(path.dirname(process.env.PORTABLE_EXECUTABLE_FILE)) ? null : 'Move the portable app to a folder it can write to so it can update itself.';
   return fl === 'win' ? null : 'This copy can\u2019t update itself.';
 }
@@ -98,22 +98,27 @@ function install(file, app, fl, relaunch = true) {
     const parent = path.dirname(bundle);
     let writable = !/AppTranslocation|\/Volumes\//.test(bundle) && bundle.endsWith('.app');
     try { fs.accessSync(parent, fs.constants.W_OK); } catch { writable = false; }
-    if (!writable) return { mode: 'manual', file, reason: 'Transcoder is not running from a folder it can update (move it to Applications first).' };
-    const script = path.join(os.tmpdir(), `ablive-transcoder-update-${Date.now()}.sh`);
+    if (!writable) return { mode: 'manual', file, reason: 'Conform is not running from a folder it can update (move it to Applications first).' };
+    const script = path.join(os.tmpdir(), `ablive-conform-update-${Date.now()}.sh`);
     fs.writeFileSync(script, `#!/bin/bash
 PID=${process.pid}
 APP=${shq(bundle)}
 DMG=${shq(file)}
-LOG="$TMPDIR/ablive-transcoder-update.log"
+LOG="$TMPDIR/ablive-conform-update.log"
 exec >"$LOG" 2>&1
 for i in $(seq 1 120); do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
-MNT=$(mktemp -d /tmp/ablive-transcoder.XXXXXX)
+MNT=$(mktemp -d /tmp/ablive-conform.XXXXXX)
 if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG"; then open "$DMG"; exit 1; fi
 SRC=$(ls -d "$MNT"/*.app | head -1)
 # copy the new version alongside first, so the working app is only swapped out once the new one is complete
 rm -rf "$APP.old" "$APP.new"
 if ditto "$SRC" "$APP.new" && mv "$APP" "$APP.old"; then
-  if mv "$APP.new" "$APP"; then rm -rf "$APP.old"; else mv "$APP.old" "$APP"; fi
+  if mv "$APP.new" "$APP"; then
+    rm -rf "$APP.old"
+    # follow the app's own name if it has changed since this copy was installed
+    NEWNAME="$(dirname "$APP")/$(basename "$SRC")"
+    if [ ! -e "$NEWNAME" ] && mv "$APP" "$NEWNAME"; then APP="$NEWNAME"; fi
+  else mv "$APP.old" "$APP"; fi
 fi
 rm -rf "$APP.new"
 xattr -cr "$APP" 2>/dev/null
@@ -132,7 +137,7 @@ rm -f "$0"
   }
   if (fl === 'win-portable') {
     const target = process.env.PORTABLE_EXECUTABLE_FILE;
-    const script = path.join(os.tmpdir(), `ablive-transcoder-update-${Date.now()}.cmd`);
+    const script = path.join(os.tmpdir(), `ablive-conform-update-${Date.now()}.cmd`);
     fs.writeFileSync(script, [
       '@echo off',
       ':wait',

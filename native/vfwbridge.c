@@ -1,4 +1,4 @@
-// AB LIVE Transcoder — VfW bridge (Windows only)
+// AB LIVE Conform — VfW bridge (Windows only)
 // FFmpeg has no XPression (XPVC) encoder or decoder. Ross ship theirs as a Video for Windows codec, so this
 // small program drives whichever VfW codec is installed on the PC and reads/writes the AVI itself (OpenDML, so >2 GB is fine).
 //

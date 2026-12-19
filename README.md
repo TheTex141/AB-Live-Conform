@@ -1,6 +1,6 @@
-# AB LIVE Transcoder
+# AB LIVE Conform
 
-Converts video and audio between formats and frame rates, on Windows and Mac. Built for broadcast: native XPression AVI, Blackmagic HyperDeck and ATEM formats, XDCAM, DNxHD, ProRes, web formats and audio delivery.
+Formerly AB LIVE Transcoder. Converts video and audio between formats and frame rates, on Windows and Mac. Built for broadcast: native XPression AVI, Blackmagic HyperDeck and ATEM formats, XDCAM, DNxHD, ProRes, web formats and audio delivery.
 
 ## Using it
 
