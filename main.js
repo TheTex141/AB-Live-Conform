@@ -1,0 +1,127 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, net, clipboard, powerSaveBlocker, Notification } = require('electron');
+const path = require('path'), fs = require('fs'), os = require('os');
+const { Engine, SEQ_EXT, findSequence } = require('./src/engine');
+const Cmd = require('./src/command');
+const updater = require('./src/updater');
+
+let win, engine, ready, psb = null, busy = 0;
+const jobs = new Map();
+const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
+const loadSettings = () => { try { return JSON.parse(fs.readFileSync(settingsPath(), 'utf8')); } catch { return {}; } };
+const saveSettings = (s) => { try { fs.mkdirSync(path.dirname(settingsPath()), { recursive: true }); fs.writeFileSync(settingsPath() + '.tmp', JSON.stringify(s, null, 2)); fs.renameSync(settingsPath() + '.tmp', settingsPath()); } catch { /* not fatal */ } };
+const send = (ch, d) => { if (win && !win.isDestroyed()) win.webContents.send(ch, d); };
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1480, height: 940, minWidth: 1120, minHeight: 700, backgroundColor: '#06080C', title: 'AB LIVE Transcoder',
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.on('close', (e) => {
+    if (!busy) return;
+    const r = dialog.showMessageBoxSync(win, { type: 'warning', buttons: ['Keep transcoding', 'Stop and quit'], defaultId: 0, cancelId: 0, message: 'A transcode is still running', detail: 'Quitting now stops it. The unfinished file will be deleted.' });
+    if (r === 0) e.preventDefault(); else for (const j of jobs.values()) j.cancel();
+  });
+}
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.whenReady().then(() => {
+  engine = new Engine({ resources: app.isPackaged ? process.resourcesPath : __dirname, ffmpeg: loadSettings().ffmpeg, stateFile: path.join(app.getPath('userData'), 'xpvc-settings.bin') });
+  ready = engine.init(); createWindow();
+});
+app.on('window-all-closed', () => app.quit());
+
+// Errors cross to the window as plain { error } so messages stay readable
+const handle = (ch, fn) => ipcMain.handle(ch, async (e, ...a) => { try { return { ok: await fn(...a) }; } catch (x) { return { error: x.message || String(x), detail: x.detail || '', log: x.log || null }; } });
+
+handle('engine:status', async () => ready);
+handle('engine:locate', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose the folder that holds ffmpeg and ffprobe', properties: ['openDirectory'] }); if (r.canceled) return engine.status();
+  const s = loadSettings(); s.ffmpeg = r.filePaths[0]; saveSettings(s); engine.custom = s.ffmpeg; ready = engine.init(); return ready;
+});
+handle('xp:configure', () => engine.configureXp());
+
+const MEDIA = ['mov', 'mp4', 'm4v', 'mxf', 'avi', 'mkv', 'webm', 'ts', 'm2ts', 'mts', 'mpg', 'mpeg', 'vob', 'wmv', 'flv', 'dv', '3gp', 'gif', 'braw', 'r3d', 'y4m', 'ogv', 'wav', 'aif', 'aiff', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'ac3', 'eac3', 'wma', 'caf', 'png', 'tga', 'tif', 'tiff', 'dpx', 'exr', 'jpg', 'jpeg', 'bmp'];
+const isMedia = (f) => MEDIA.includes(path.extname(f).slice(1).toLowerCase()) && !/^\./.test(path.basename(f)) && !/\.part\.[^.]+$/.test(f);
+handle('files:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Add video, audio or the first image of a sequence', filters: [{ name: 'Media', extensions: MEDIA }, { name: 'All files', extensions: ['*'] }], properties: ['openFile', 'multiSelections'] });
+  return r.canceled ? [] : expand(r.filePaths);
+});
+function expand(list) {                              // folders → their media; numbered stills → one entry per sequence
+  const out = [], seen = new Set();
+  const add = (f) => { let key = f; if (SEQ_EXT.test(f)) { const q = findSequence(f); if (q) key = q.pattern + q.start; } if (!seen.has(key)) { seen.add(key); out.push(f); } };
+  for (const p of list) { let st; try { st = fs.statSync(p); } catch { continue; } if (st.isDirectory()) fs.readdirSync(p).sort().map(n => path.join(p, n)).filter(f => isMedia(f)).forEach(add); else add(p); }
+  return out;
+}
+handle('files:expand', (l) => expand(l));
+handle('files:probe', async (f, rate) => { await ready; return engine.probe(f, rate); });
+handle('files:frame', async (info, t, w) => { await ready; const b = await engine.frame(info, t, w); return b ? new Uint8Array(b) : null; });
+handle('job:plan', (info, s) => {
+  const p = Cmd.plan(info, s); const d = Cmd.describe(p); let cmd = '';
+  try { if (!p.errors.length) cmd = p.native ? 'ffmpeg ' + Cmd.buildNativeVideo(info, p, { caps: engine.caps }).join(' ') + '  |  vfwbridge encode …' : 'ffmpeg ' + Cmd.build(info, p, { out: 'output.' + (p.container.ext || 'seq'), caps: engine.caps }).join(' '); } catch { /* preview only */ }
+  return { ...d, notes: [...new Set(p.notes)], errors: p.errors, outDur: p.outDur, cmd, through: p.video && p.video.through, speed: p.video && p.video.speed };
+});
+
+// ---------- output names
+function outBase(info, s, o) {
+  const p = Cmd.plan(info, s), d = Cmd.describe(p), clean = (x) => String(x).replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim();
+  const stem = info.sequence ? info.name.replace(/\.[^.]+$/, '') : path.basename(info.source, path.extname(info.source));
+  const now = new Date(), z = (n) => String(n).padStart(2, '0');
+  let name = clean((o.template || '{name}_{format}_{codec}').replace(/\{(\w+)\}/g, (m, k) => ({ name: stem, format: d.format, codec: d.codec.replace(/\s*\+\s*/g, '').replace(/\s+/g, '-'), preset: o.presetName || 'Custom', date: `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}` })[k] ?? m)) || stem;
+  const dir = o.dest || info.dir; fs.mkdirSync(dir, { recursive: true });
+  const ext = p.container.ext ? '.' + p.container.ext : '', sfx = p.video && p.video.alpha === 'pair' ? ['_FILL', '_KEY'] : [''];
+  const taken = (b) => [...jobs.values()].some(j => j.base === b) || sfx.some(x => { const f = b + x + ext; return fs.existsSync(f) && (!o.overwrite || path.resolve(f) === path.resolve(info.source)); });
+  let b = path.join(dir, name); for (let i = 2; taken(b); i++) b = path.join(dir, `${name}_${i}`);
+  return b;
+}
+handle('job:start', async (id, info, s, o) => {
+  await ready; const base = outBase(info, s, o || {});
+  if (psb == null) psb = powerSaveBlocker.start('prevent-app-suspension');
+  let j = null; j = engine.start(info, s, base, (x) => { const n = Date.now(); if (!j || n - (j.t || 0) > 200 || x.pct >= 100) { if (j) j.t = n; send('job:progress', { id, ...x }); } });
+  j.base = base; jobs.set(id, j); busy = jobs.size; win.setProgressBar(0.01);
+  try { const r = await j.promise; for (const f of r.files) made.add(path.resolve(f)); return { files: r.files, seconds: r.seconds, log: r.log, bytes: r.files.reduce((a, f) => { try { const t = fs.statSync(f); return a + (t.isDirectory() ? fs.readdirSync(f).reduce((x, n) => x + fs.statSync(path.join(f, n)).size, 0) : t.size); } catch { return a; } }, 0) }; }
+  finally { jobs.delete(id); busy = jobs.size; if (!busy && psb != null) { powerSaveBlocker.stop(psb); psb = null; } }
+});
+handle('job:cancel', (id) => { const j = jobs.get(id); if (j) j.cancel(); return !!j; });
+handle('app:busy', (frac, doneMsg) => { if (win) win.setProgressBar(frac == null ? -1 : frac); if (doneMsg && !win.isFocused() && Notification.isSupported()) new Notification({ title: 'AB LIVE Transcoder', body: doneMsg }).show(); return true; });
+
+handle('dialog:folder', async (title) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
+handle('shell:reveal', (f) => { shell.showItemInFolder(f); return true; });
+handle('shell:url', (u) => { if (/^https:\/\/(github\.com|ablive\.tech)\//.test(u)) shell.openExternal(u); return true; });
+handle('clip:copy', (t) => { clipboard.writeText(String(t)); return true; });
+handle('settings:get', () => loadSettings());
+handle('settings:set', (s) => { saveSettings({ ...loadSettings(), ...s }); return true; });
+handle('app:version', () => app.getVersion());
+
+// ---------- watch folder: a file is picked up once it has stopped growing
+const made = new Set(); let watch = null;
+handle('watch:set', (dir) => {
+  if (watch) clearInterval(watch.timer); watch = null; if (!dir) return null;
+  const seen = new Set(fs.readdirSync(dir)), size = new Map();
+  watch = { timer: setInterval(() => {
+    let l; try { l = fs.readdirSync(dir); } catch { return; }
+    for (const n of l) {
+      if (seen.has(n)) continue; const f = path.join(dir, n);
+      if (made.has(path.resolve(f)) || !isMedia(f) || SEQ_EXT.test(f)) { seen.add(n); continue; }
+      if ([...jobs.values()].some(j => path.resolve(f).startsWith(path.resolve(j.base)))) continue;
+      let st; try { st = fs.statSync(f); } catch { continue; } if (!st.isFile()) { seen.add(n); continue; }
+      const last = size.get(n); if (last && last.s === st.size && st.size > 0) { if (++last.k >= 2) { seen.add(n); size.delete(n); send('watch:file', f); } } else size.set(n, { s: st.size, k: 0 });
+    }
+  }, 2000) };
+  return dir;
+});
+
+// ---------- updates (GitHub Releases, same as the other AB LIVE apps)
+let upd = null;
+handle('upd:check', async () => { upd = await updater.checkLatest((u, o) => net.fetch(u, o), app.getVersion()); return upd; });
+handle('upd:install', async () => {
+  if (!upd || !upd.asset) throw new Error('There is no installer for this computer in the latest release.');
+  if (busy) throw new Error('Wait for the current transcode to finish first.');
+  const f = path.join(os.tmpdir(), upd.asset.name); await updater.download((u, o) => net.fetch(u, o), upd.asset.url, f, (p) => send('upd:progress', p));
+  const r = updater.install(f, app, updater.flavour()); if (r.mode === 'restart') setTimeout(() => app.quit(), 400); else shell.showItemInFolder(f); return r;
+});

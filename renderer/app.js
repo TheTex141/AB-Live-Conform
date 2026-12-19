@@ -1,0 +1,295 @@
+'use strict';
+const $ = (id) => document.getElementById(id), F = window.Formats;
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); } e.append(...kids.flat().filter(x => x != null && x !== false)); return e; };
+async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
+
+const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, next: null,
+  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, watchDir: '', watchAuto: true, lastPreset: 'xp-4444' } };
+let uid = 1;
+const job = () => S.jobs.find(j => j.id === S.lead) || null;
+const selected = () => S.jobs.filter(j => S.sel.has(j.id));
+const clock = (s) => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, z = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${z}` : `${m}:${z}`; };
+const bytes = (b) => b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
+const tc = (t, fps) => { const n = Math.round(fps), f = Math.round(t * fps), s = Math.floor(f / n); const z = (x) => String(x).padStart(2, '0'); return `${z(Math.floor(s / 3600))}:${z(Math.floor(s / 60) % 60)}:${z(s % 60)}:${z(f % n)}`; };
+const persist = () => window.tx.save({ ui: S.o, presets: S.user });
+const allPresets = () => [...F.PRESETS, ...S.user];
+const presetSettings = (id) => { const u = S.user.find(p => p.id === id); return u ? Object.assign(F.normalise(u.s), { preset: id }) : F.preset(id); };
+const presetName = (id) => (allPresets().find(p => p.id === id) || {}).name || 'Custom';
+
+// ------------------------------------------------------------------ files in
+async function addPaths(paths, extra) {
+  let list; try { list = await call(window.tx.expand, paths); } catch { list = paths; }
+  const fresh = [];
+  for (const path of list) {
+    const j = { id: 'j' + uid++, path, name: path.split(/[\\/]/).pop(), state: 'reading', s: presetSettings((extra && extra.preset) || S.o.lastPreset) || F.preset('xp-4444'), pct: 0, t: 0 };
+    S.jobs.push(j); fresh.push(j);
+  }
+  if (!fresh.length) return [];
+  if (!S.lead || !extra) { S.lead = fresh[0].id; S.sel = new Set([fresh[0].id]); }
+  renderAll();
+  await Promise.all(fresh.map(async (j) => {
+    try {
+      j.info = await call(window.tx.probe, j.path); j.name = j.info.name; j.state = 'ready'; if (j.info.warning) j.warn = j.info.warning;
+      if (!j.info.video && !F.C[j.s.container].audio) j.s = presetSettings('wav24');
+      await replan(j); renderQueue(); if (j.id === S.lead) renderJob();
+      if (j.info.video) { const b = await window.tx.frame(j.info, Math.min(j.info.duration * 0.25, 20), 200); if (b.ok) { j.thumb = URL.createObjectURL(new Blob([b.ok], { type: 'image/png' })); renderQueue(); } }
+    } catch (e) { j.state = 'unreadable'; j.error = e.message; renderQueue(); if (j.id === S.lead) renderJob(); }
+  }));
+  renderFoot(); return fresh;
+}
+async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, j.s); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
+function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
+
+// change a setting on every selected job
+async function change(patch, keepPreset) {
+  for (const j of selected()) { if (j.state === 'running') continue; j.s = F.normalise({ ...j.s, ...patch }); if (!keepPreset) j.s.preset = null; if (j.state !== 'unreadable' && j.info) { j.state = 'ready'; j.error = null; j.result = null; } }
+  renderJob(true); renderPresets(); await Promise.all(selected().map(replan)); renderJob(true); renderQueue(); renderFoot();
+}
+function applyPreset(id) {
+  const s = presetSettings(id); S.o.lastPreset = id; persist();
+  if (!selected().length) return renderPresets();
+  const keep = (j) => ({ inT: j.s.inT, outT: j.s.outT, srcScan: j.s.srcScan });
+  for (const j of selected()) if (j.state !== 'running') { j.s = { ...s, ...keep(j) }; }
+  change({}, true);
+}
+
+// ------------------------------------------------------------------ queue
+function renderQueue() {
+  const l = $('qlist'); $('qCount').textContent = S.jobs.length || ''; $('clearBtn').hidden = !S.jobs.some(j => j.state === 'done');
+  if (!S.jobs.length) return l.replaceChildren(el('div', { class: 'qempty' }, 'Nothing here yet. Files you add wait here until you press Start.'));
+  const top = l.scrollTop;
+  l.replaceChildren(...S.jobs.map(j => {
+    const p = j.plan, v = j.info && j.info.video;
+    const st = { reading: ['Reading…', ''], ready: [p ? (p.errors.length ? p.errors[0] : `To ${p.format} ${p.codec}`) : '', p && p.errors.length ? 'bad' : ''], waiting: ['Waiting', ''], running: [runText(j), 'run'], done: [`Done in ${clock(j.seconds || 0)}, ${bytes(j.bytes || 0)}`, 'ok'], failed: [j.error, 'bad'], unreadable: [j.error, 'bad'] }[j.state];
+    const e = el('div', { class: 'qi' + (S.sel.has(j.id) ? ' sel' : ''), role: 'option', 'aria-selected': String(S.sel.has(j.id)), title: j.path, onclick: (ev) => pick(j, ev) },
+      el('div', { class: 'th' }, j.thumb ? el('img', { src: j.thumb, alt: '' }) : v || !j.info ? '' : 'Audio'),
+      el('div', { style: 'min-width:0' }, el('div', { class: 'n' }, j.name), el('div', { class: 's' }, j.info ? inText(j.info).join(' ') : ' '), el('div', { class: 'st ' + st[1], title: st[0] }, st[0])),
+      el('button', { class: 'x', 'aria-label': 'Remove ' + j.name, title: 'Remove', onclick: (ev) => { ev.stopPropagation(); remove(j); } }, '×'));
+    if (j.state === 'running') { const b = el('div', { class: 'bar' }, el('i', { style: `width:${j.pct}%` })); e.append(b); }
+    j.el = e; return e;
+  }));
+  l.scrollTop = top;
+}
+const runText = (j) => `${j.stage || 'Starting'} ${j.pct ? Math.floor(j.pct) + '%' : ''}${j.eta > 1 ? `, ${clock(j.eta)} left` : ''}`;
+function pick(j, ev) {
+  if (ev && ev.shiftKey && S.lead) { const a = S.jobs.findIndex(x => x.id === S.lead), b = S.jobs.indexOf(j); S.sel = new Set(S.jobs.slice(Math.min(a, b), Math.max(a, b) + 1).map(x => x.id)); }
+  else if (ev && (ev.metaKey || ev.ctrlKey)) { S.sel.has(j.id) && S.sel.size > 1 ? S.sel.delete(j.id) : S.sel.add(j.id); S.lead = S.sel.has(j.id) ? j.id : [...S.sel][0]; }
+  else { S.sel = new Set([j.id]); S.lead = j.id; }
+  renderQueue(); renderJob(); renderPresets();
+}
+function inText(i) { const v = i.video; if (!v) { const a = i.audio[0]; return [`${a.channels} ch`, a.codec.toUpperCase().replace(/^PCM_S(\d+).*/, 'PCM $1-bit')]; } const std = /^(1920|1280|3840|4096|2048)$/.test(v.w) && v.h >= 720; return [`${std ? v.h : `${v.w}×${v.h}`}${v.interlaced ? 'i' : 'p'}${v.interlaced ? F.snapRate(v.rate.n * 2, v.rate.d).id : v.rate.id}`, v.label]; }
+
+// ------------------------------------------------------------------ the selected job
+function renderJob(light) {
+  const j = job(); $('empty').hidden = !!S.jobs.length; $('job').hidden = !j; if (!j) return;
+  const n = S.sel.size, i = j.info, p = j.plan;
+  const it = i ? inText(i) : [j.state === 'reading' ? 'Reading…' : 'Can’t read', ''];
+  $('inF').textContent = i && !i.video ? 'Audio' : it[0]; $('inM').textContent = i ? [i.video ? it[1] : it.join(' '), i.video && i.video.alpha && 'key', i.audio.length ? `${i.audio.length > 1 ? i.audio.length + ' audio tracks' : i.audio[0].channels + ' ch audio'}` : 'no audio', clock(i.duration)].filter(Boolean).join('   ') : '';
+  $('outF').textContent = p ? p.format : '–'; $('outM').textContent = p ? [p.codec, p.container, p.audio].filter(Boolean).join('   ') : '';
+  const notes = []; if (j.state === 'unreadable') notes.push([j.error, 1]); if (j.warn) notes.push([j.warn, 1]); if (p) { p.errors.forEach(x => notes.push([x, 1])); const x = xpIssue(j.s); if (x) notes.push([x, 1]); p.notes.forEach(x => notes.push([x, 0])); }
+  if (i && i.video && i.video.vfr) notes.push([`This recording has a variable frame rate (about ${i.video.rate.id}). It will be made constant.`, 0]);
+  if (i && i.video && i.video.scanUnknown && j.s.srcScan === 'auto') notes.push(['This file doesn’t say whether it is interlaced, so it is being treated as progressive. If it is interlaced, set Source scan on the Picture tab.', 0]);
+  if (n > 1) notes.unshift([`${n} files selected. Changes apply to all of them.`, 0]);
+  $('notes').replaceChildren(...notes.map(([t, bad]) => el('div', { class: 'note' + (bad ? ' err' : '') }, t)));
+  $('settings').style.visibility = i ? '' : 'hidden';
+  for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === S.tab));
+  renderPane(); renderResult(j);
+  if (document.activeElement !== $('inT')) $('inT').value = j.s.inT; if (document.activeElement !== $('outT')) $('outT').value = j.s.outT;
+  if (i) { $('scrub').value = i.duration ? j.t / i.duration * 1000 : 0; $('tcnow').textContent = tc(j.t, i.video ? i.video.rate.v : 25); }
+  trimBar(j); if (!light || S.shown !== j.id) showFrame(j);
+}
+function xpIssue(s) { if (s.vcodec !== 'xpvc' || !S.engine || S.engine.xp.encode) return null; return S.engine.platform === 'win32' ? 'Ross’s XPression Video Codec isn’t installed on this PC. Install XPression or its codec installer, or use “ProRes 4444 for XPression”.' : 'Native XPression AVI needs Ross’s codec, which is Windows only. On a Mac, use “ProRes 4444 for XPression”, which XPression imports.'; }
+function renderResult(j) {
+  const r = $('result'); r.hidden = !(j.state === 'done' || j.state === 'failed'); if (r.hidden) return;
+  const ok = j.state === 'done'; r.className = 'result ' + (ok ? 'ok' : 'bad');
+  r.replaceChildren(el('b', {}, ok ? `Finished in ${clock(j.seconds)}` : 'This one didn’t finish'), el('p', {}, ok ? j.files.map(f => f.split(/[\\/]/).pop()).join(', ') + ` (${bytes(j.bytes)})` : j.error),
+    el('div', { class: 'acts' }, ok ? el('button', { class: 'link', onclick: () => window.tx.reveal(j.files[0]) }, S.engine && S.engine.platform === 'darwin' ? 'Show in Finder' : 'Show in folder') : el('button', { class: 'link', onclick: () => { j.state = 'ready'; j.error = null; renderAll(); } }, 'Put back in the queue'),
+      !ok && el('button', { class: 'link', onclick: () => window.tx.copy([j.error, j.detail, ...(j.log || [])].join('\n\n')) }, 'Copy error report')), ...(!ok && j.detail ? [el('pre', {}, j.detail.trim())] : []));
+}
+let frameNo = 0, lastUrl = null;
+async function showFrame(j) {
+  const k = ++frameNo, img = $('frame'); S.shown = j.id; $('screen').classList.toggle('key', !!(j.info && j.info.video && j.info.video.alpha));
+  const none = (t) => { img.hidden = true; $('noframe').textContent = t; };
+  if (!j.info) return none(j.state === 'reading' ? 'Reading the file…' : ''); if (!j.info.video) return none('Audio only');
+  const r = await window.tx.frame(j.info, j.t, 960); if (k !== frameNo) return;
+  if (!r.ok) return none('No preview for this file'); const u = URL.createObjectURL(new Blob([r.ok], { type: 'image/png' })); img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = u; }; img.src = u; img.hidden = false; $('noframe').textContent = '';
+}
+function secs(str, fps, d) { const t = String(str || '').trim(); if (!t) return d; const p = t.split(/[:;]/).map(Number); if (p.some(isNaN)) return d; return p.length === 4 ? p[0] * 3600 + p[1] * 60 + p[2] + p[3] / fps : p.reduce((a, x) => a * 60 + x, 0); }
+function trimBar(j) { if (!j.info || !j.info.duration) return; const D = j.info.duration, r = j.info.video ? j.info.video.rate.v : 25, a = Math.min(1, secs(j.s.inT, r, 0) / D), b = Math.min(1, secs(j.s.outT, r, D) / D); $('range').style.left = a * 100 + '%'; $('range').style.width = Math.max(0, b - a) * 100 + '%'; }
+
+// ------------------------------------------------------------------ settings panes
+const opt = (v, t, dis) => ({ v: String(v), t, dis });
+let rowNo = 0;
+function row(label, control, help) { const id = 'f' + (++rowNo); const c = control.matches && control.matches('input,select') ? control : null; if (c) c.id = id; return el('div', { class: 'row' }, c ? el('label', { htmlFor: id }, label) : el('span', { class: 'lb' }, label), control, help ? el('div', { class: 'hp' }, help) : null); }
+function sel(key, opts, val, fn) { const e = el('select', { 'data-k': key, onchange: () => (fn || ((v) => change({ [key]: v })))(e.value) }, opts.map(o => el('option', { value: o.v, disabled: !!o.dis, selected: o.v === String(val) }, o.t))); return e; }
+function seg(key, opts, val) { return el('div', { class: 'seg', role: 'group' }, opts.map(o => el('button', { type: 'button', disabled: !!o.dis, 'data-k': `${key}=${o.v}`, 'aria-pressed': String(o.v === String(val)), onclick: () => change({ [key]: o.v }) }, o.t))); }
+function num(key, val, p = {}) { const e = el('input', { type: 'number', value: val, 'data-k': key, ...p, onchange: () => change({ [key]: +e.value }) }); return e; }
+const HW = { videotoolbox: 'Apple hardware', nvenc: 'NVIDIA NVENC', qsv: 'Intel Quick Sync', amf: 'AMD AMF' };
+
+function renderPane() {
+  const j = job(); if (!j || !j.info) return; const pane = $('pane'), s = j.s, i = j.info, v = i.video, c = F.C[s.container], vc = F.V[s.vcodec], en = S.engine || { hw: [], missing: [], missingA: [] };
+  const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.k : null, top = pane.scrollTop; rowNo = 0; const k = [];
+  if (S.tab === 'video') {
+    k.push(row('Container', sel('container', Object.entries(F.C).map(([id, x]) => opt(id, x.name, !v && !x.audio && id !== 'mov' && id !== 'mp4')), s.container)));
+    if (c.audio || !v) k.push(el('p', { class: 'hp', style: 'color:var(--dim)' }, 'This makes an audio file. See the Audio tab.'));
+    else {
+      k.push(row('Codec', sel('vcodec', c.v.map(id => opt(id, F.V[id].name, en.missing.includes(id))), s.vcodec)));
+      if (vc.profiles.length > 1) k.push(row('Type', sel('vprofile', vc.profiles.map(p => opt(p[0], p[1])), s.vprofile)));
+      if (s.vcodec !== 'copy' && s.vcodec !== 'none') {
+        const cur = F.rateById(s.fps) ? s.fps : s.fps === 'same' ? 'same' : 'custom';
+        const rb = (id, t, w) => el('button', { type: 'button', class: w ? 'wide' : '', 'data-k': 'fps=' + id, 'aria-pressed': String(cur === id), onclick: () => id === 'custom' ? askRate() : change({ fps: id }) }, t);
+        k.push(row('Frame rate', el('div', { class: 'rates' }, rb('same', 'Same', 0), ...['23.976', '24', '25', '29.97', '30', '48', '50', '59.94', '60', '100', '119.88', '120'].map(r => rb(r, r)), rb('custom', cur === 'custom' ? s.fps + ' fps' : 'Custom', 1))));
+        k.push(row('Scan', seg('scan', [opt('same', 'Same'), opt('progressive', 'Progressive'), opt('tff', 'TFF', !vc.interlace), opt('bff', 'BFF', !vc.interlace)], s.scan), s.scan === 'tff' || s.scan === 'bff' ? 'Interlaced. Pick 25 or 50 for 50i, 29.97 or 59.94 for 59.94i.' : vc.interlace ? 'TFF and BFF are interlaced. HD is always TFF.' : `${vc.name} is progressive only.`));
+        k.push(row('Conversion', sel('fpsMethod', [opt('repeat', 'Repeat or drop frames'), opt('blend', 'Blend frames'), opt('motion', 'Motion compensated (slow)'), opt('conform', 'Change speed to fit')], s.fpsMethod), { repeat: 'Sharpest. Best for graphics and for doubling or halving a rate.', blend: 'Smoother movement, slightly soft.', motion: 'Builds new in-between frames. Smoothest, but check fast or complex shots.', conform: j.plan && j.plan.speed && j.plan.speed !== 1 ? `Every frame kept. Runs at ${(j.plan.speed * 100).toFixed(2)}% speed, with sound stretched to match at the same pitch.` : 'Every frame kept, played faster or slower. Sound stays at the same pitch.' }[s.fpsMethod]));
+        if (vc.hw || vc.q !== 'none' || s.vcodec === 'xpvc' && en.xp && en.xp.configure) k.push(el('div', { class: 'sep' }));
+        if (vc.hw) k.push(row('Encoder', sel('encoder', [opt('cpu', 'Processor (best quality)'), ...en.hw.map(h => opt(h, HW[h] + ' (fast)'))], s.encoder)));
+        if (vc.q === 'crf') {
+          k.push(row('Rate control', seg('rateMode', [opt('quality', 'Constant quality'), opt('bitrate', 'Bitrate')], s.rateMode)));
+          if (s.rateMode === 'quality') { const o = el('output', {}, s.crf), r = el('input', { type: 'range', min: vc.crf[0] + 8, max: Math.min(vc.crf[2], 45), value: s.crf, 'data-k': 'crf', 'aria-label': 'Quality', oninput: () => { o.textContent = r.value; }, onchange: () => change({ crf: +r.value }) }); k.push(row('Quality', el('div', { class: 'sl' }, r, o), 'Lower numbers look better and make bigger files.')); }
+        }
+        if (vc.q === 'bitrate' || (vc.q === 'crf' && s.rateMode === 'bitrate')) k.push(row('Bitrate (Mb/s)', (() => { const e = el('input', { type: 'number', min: 0.1, max: 800, step: 0.5, value: s.kbps / 1000, 'data-k': 'kbps', onchange: () => change({ kbps: Math.max(100, Math.round(+e.value * 1000)) }) }); return e; })()));
+        if (vc.speed && s.encoder === 'cpu') k.push(row('Speed', sel('speed', ['ultrafast', 'veryfast', 'fast', 'medium', 'slow', 'veryslow'].map(x => opt(x, { ultrafast: 'Ultra fast', veryfast: 'Very fast', fast: 'Fast', medium: 'Medium', slow: 'Slow', veryslow: 'Very slow' }[x])), s.speed), 'Slower makes smaller files at the same quality.'));
+        if (s.vcodec === 'xpvc' && en.xp && en.xp.configure) k.push(row('Codec quality', el('div', {}, el('button', { class: 'btn sm', onclick: configureXp }, 'XPression codec settings')), 'Opens Ross’s own settings window.'));
+      }
+    }
+  } else if (S.tab === 'picture') {
+    if (!v || c.audio || ['copy', 'none'].includes(s.vcodec)) k.push(el('p', {}, 'There are no picture settings for this output.'));
+    else {
+      k.push(row('Size', sel('size', F.SIZES.map(z => opt(z.id, z.name)), s.size)));
+      if (s.size === 'custom') k.push(row('Width × height', el('div', { class: 'two' }, num('w', s.w, { min: 16, max: 16384, step: 2, 'aria-label': 'Width' }), '×', num('h', s.h, { min: 16, max: 16384, step: 2, 'aria-label': 'Height' }))));
+      k.push(row('If shapes differ', seg('fit', [opt('pad', 'Add bars'), opt('crop', 'Fill and crop'), opt('stretch', 'Stretch')], s.fit)));
+      k.push(el('div', { class: 'sep' }));
+      k.push(row('Key', sel('alpha', [opt('auto', 'Keep it if the format can'), opt('pair', 'Make separate fill and key files'), opt('flat', 'Remove it, over black')], s.alpha), v.alpha ? 'This source has a key.' : 'This source has no key.'));
+      k.push(row('Colour', sel('color', [opt('keep', 'Keep SDR or HDR as it is'), opt('sdr', 'Convert HDR to SDR (Rec. 709)')], s.color), v.hdr ? 'This source is HDR.' : null));
+      k.push(el('div', { class: 'sep' }));
+      k.push(row('Source scan', sel('srcScan', [opt('auto', `Detected: ${v.interlaced ? 'interlaced ' + v.field.toUpperCase() : 'progressive'}`), opt('progressive', 'Treat as progressive'), opt('tff', 'Treat as interlaced TFF'), opt('bff', 'Treat as interlaced BFF')], s.srcScan), 'Override this if the file is labelled wrongly.'));
+      k.push(row('Deinterlacer', sel('deint', [opt('bwdif', 'High quality (BWDIF)'), opt('yadif', 'Standard (Yadif)')], s.deint)));
+    }
+  } else if (S.tab === 'audio') {
+    if (!i.audio.length) k.push(el('p', {}, 'This file has no audio.'));
+    else {
+      k.push(row('Codec', sel('acodec', c.a.map(id => opt(id, F.A[id].name, en.missingA.includes(id))), s.acodec)));
+      const a = F.A[s.acodec];
+      if (s.acodec !== 'none') {
+        k.push(row('Tracks', sel('tracks', [opt('all', i.audio.length > 1 ? `All ${i.audio.length} tracks` : 'All tracks'), opt('first', 'First track only'), ...(i.audio.length > 1 ? i.audio.map(t => opt(t.n, `Track ${t.n + 1}: ${t.channels} ch ${t.codec}${t.lang ? ' ' + t.lang : ''}`)) : [])], s.tracks)));
+        if (s.acodec !== 'copy') {
+          if (a.kbps) k.push(row('Bitrate', sel('akbps', [opt(0, `Default (${a.kbps} kb/s)`), ...[96, 128, 160, 192, 256, 320, 384, 448, 512].map(b => opt(b, b + ' kb/s', s.acodec === 'mp3' && b > 320))], s.akbps, (x) => change({ akbps: +x }))));
+          k.push(row('Sample rate', sel('arate', [opt(0, 'Same as source'), opt(44100, '44.1 kHz'), opt(48000, '48 kHz'), opt(96000, '96 kHz')], s.arate, (x) => change({ arate: +x }))));
+          k.push(row('Channels', sel('channels', [opt('same', 'Same as source'), opt(1, 'Mono'), opt(2, 'Stereo'), opt(6, '5.1'), opt(8, '8 channels'), opt(16, '16 channels')], s.channels), 'Extra channels are added as silence.'));
+          k.push(row('Layout', seg('split', [opt('same', 'One track'), opt('mono', 'Mono tracks', c.audio || s.vcodec === 'xpvc' || s.container === 'seq')], s.split), s.split === 'mono' ? 'Each channel gets its own track, as most broadcasters ask for.' : null));
+          k.push(el('div', { class: 'sep' }));
+          k.push(row('Loudness', sel('loudness', [opt('off', 'Leave as it is'), opt('-23', '−23 LUFS (EBU R 128, UK and Europe)'), opt('-24', '−24 LKFS (ATSC A/85, US)'), opt('-16', '−16 LUFS (podcasts)'), opt('-14', '−14 LUFS (YouTube, Spotify)')], s.loudness), s.loudness !== 'off' ? 'Measured first, then corrected.' : null));
+          k.push(row('Gain (dB)', num('gain', s.gain, { min: -60, max: 60, step: 0.5 })));
+        }
+      }
+    }
+  } else if (S.tab === 'more') {
+    k.push(row('Start timecode', sel('tc', [opt('source', i.timecode ? `From the source (${i.timecode})` : 'From the source (none found)'), opt('custom', 'Set my own'), opt('none', 'No timecode')], s.tc), c.tc ? 'Trimming and frame rate changes are worked out for you.' : 'This container doesn’t carry timecode.'));
+    if (s.tc === 'custom') { const e = el('input', { value: s.tcStart, 'data-k': 'tcStart', spellcheck: false, onchange: () => { if (/^\d\d:\d\d:\d\d[:;]\d\d$/.test(e.value.trim())) change({ tcStart: e.value.trim() }); else e.value = s.tcStart; } }); k.push(row('Timecode', e)); }
+    if (i.sequence) k.push(row('Sequence rate', sel('seq', F.RATES.map(r => opt(r.id, r.id + ' fps')), v.rate.id, async (r) => { j.info = await call(window.tx.probe, j.path, r); await replan(j); renderAll(); }), `${i.sequence.count} images. Stills don’t store a frame rate, so set it here.`));
+    const d = [['File', i.source], ['Size', bytes(i.size)], ['Length', tc(i.duration, v ? v.rate.v : 25)]]; if (v) d.push(['Video', `${v.label}, ${v.w} × ${v.h}, ${v.rate.id} fps, ${v.interlaced ? 'interlaced ' + v.field.toUpperCase() : 'progressive'}, ${v.pix}`]); i.audio.forEach((a, n) => d.push([`Audio ${n + 1}`, `${a.codec}, ${a.channels} ch, ${a.rate / 1000} kHz`]));
+    k.push(el('div', { class: 'sep' }), el('dl', { class: 'srcinfo' }, d.flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)])));
+  } else {
+    const t = j.log && j.state !== 'ready' ? j.log.join('\n\n') : j.plan ? j.plan.cmd : ''; k.push(el('pre', { class: 'cmd' }, t || 'Nothing to show yet.'), el('button', { class: 'link', onclick: () => window.tx.copy(t) }, 'Copy command'));
+  }
+  pane.replaceChildren(...k); pane.scrollTop = top;
+  if (j.state === 'running') for (const e of pane.querySelectorAll('input,select,.seg button,.rates button')) e.disabled = true;
+  if (focus) { const e = pane.querySelector(`[data-k="${CSS.escape(focus)}"]`); if (e) e.focus(); }
+}
+async function configureXp() { try { await call(window.tx.configureXp); } catch (e) { modal('XPression codec', e.message); } }
+function askRate() { const e = el('input', { placeholder: 'For example 12.5 or 24000/1001', spellcheck: false }); modal('Custom frame rate', e, [['Use this rate', async () => { const r = F.parseRate(e.value); if (!r) { e.style.borderColor = 'var(--red)'; return false; } await change({ fps: F.rateById(r.id) ? r.id : e.value.trim() }); }]]); e.focus(); }
+
+// ------------------------------------------------------------------ presets
+function renderPresets() {
+  const q = $('psearch').value.trim().toLowerCase(), j = job(), cur = j ? j.s.preset : S.o.lastPreset, en = S.engine || { missing: [], missingA: [] };
+  const groups = new Map(); if (S.user.length) groups.set('Yours', S.user); for (const p of F.PRESETS) { if (!groups.has(p.group)) groups.set(p.group, []); groups.get(p.group).push(p); }
+  const top = $('plist').scrollTop, out = [];
+  for (const [g, list] of groups) {
+    const hit = list.filter(p => !q || `${p.name} ${p.note} ${g}`.toLowerCase().includes(q)); if (!hit.length) continue; const shut = S.closed[g] && !q;
+    out.push(el('button', { class: 'pg', 'aria-expanded': String(!shut), onclick: () => { S.closed[g] = !S.closed[g]; renderPresets(); } }, g, el('span', {}, shut ? '+' : '–')));
+    if (!shut) for (const p of hit) { const off = en.missing.includes(p.s.vcodec) || xpIssue(F.normalise(p.s)); out.push(el('div', { class: 'prow' }, el('button', { class: 'pi' + (p.id === cur ? ' on' : '') + (off ? ' off' : ''), onclick: () => applyPreset(p.id) }, el('b', {}, p.name), p.note ? el('small', {}, p.note) : null), g === 'Yours' ? el('button', { class: 'x', 'aria-label': 'Delete ' + p.name, onclick: () => { S.user = S.user.filter(x => x !== p); persist(); renderPresets(); } }, '×') : null)); }
+  }
+  $('plist').replaceChildren(...(out.length ? out : [el('div', { class: 'qempty' }, 'No preset matches that.')])); $('plist').scrollTop = top;
+}
+function savePreset() { const j = job(); if (!j) return modal('Save a preset', 'Add a file and set it up first, then save those settings here.'); const e = el('input', { placeholder: 'Preset name' });
+  modal('Save a preset', e, [['Save', () => { const n = e.value.trim(); if (!n) return false; const { preset, inT, outT, srcScan, ...s } = j.s; const id = 'u' + Date.now(); S.user = S.user.filter(p => p.name !== n); S.user.push({ id, name: n, note: j.plan ? `${j.plan.format} ${j.plan.codec}` : '', s }); j.s.preset = id; S.o.lastPreset = id; persist(); renderPresets(); }]]); e.focus(); }
+
+// ------------------------------------------------------------------ running
+const runnable = (j) => j.state === 'ready' && j.plan && !j.plan.errors.length && !xpIssue(j.s) && !(j.info.warning && j.s.vcodec !== 'none' && !F.C[j.s.container].audio);
+function startAll() { if (S.running) { S.running = false; for (const j of S.jobs) { if (j.state === 'waiting') j.state = 'ready'; if (j.state === 'running') window.tx.cancel(j.id); } return renderAll(); }
+  const l = S.jobs.filter(runnable); if (!l.length) return; l.forEach(j => { j.state = 'waiting'; }); S.running = true; S.batch = l.map(j => j.id); pump(); }
+function pump() {
+  if (S.running) while (S.jobs.filter(j => j.state === 'running').length < S.o.parallel) { const j = S.jobs.find(j => j.state === 'waiting'); if (!j) break; runJob(j); }
+  if (S.running && !S.jobs.some(j => ['running', 'waiting'].includes(j.state))) { S.running = false; const b = S.jobs.filter(j => S.batch.includes(j.id)), bad = b.filter(j => j.state === 'failed').length; window.tx.busy(null, bad ? `Finished, with ${bad} that failed` : `Finished ${b.length} ${b.length === 1 ? 'file' : 'files'}`); }
+  renderAll(true);
+}
+async function runJob(j) {
+  Object.assign(j, { state: 'running', pct: 0, eta: null, stage: 'Starting', error: null, log: null, detail: '' });
+  try { const r = await call(window.tx.start, j.id, j.info, j.s, { dest: S.o.destMode === 'dir' ? S.o.dest : '', template: S.o.template, overwrite: S.o.overwrite, presetName: presetName(j.s.preset) }); Object.assign(j, r, { state: 'done', pct: 100 }); }
+  catch (e) { if (e.message === 'Cancelled') j.state = 'ready'; else Object.assign(j, { state: 'failed', error: e.message, detail: e.detail, log: e.log }); }
+  pump();
+}
+window.tx.on('job:progress', (d) => { const j = S.jobs.find(x => x.id === d.id); if (!j || j.state !== 'running') return; Object.assign(j, { pct: d.pct, eta: d.eta, stage: d.stage, fps: d.fps }); if (j.el) { const s = j.el.querySelector('.st'), b = j.el.querySelector('.bar i'); if (s) s.textContent = runText(j); if (b) b.style.width = j.pct + '%'; } renderFoot(); });
+function renderFoot() {
+  const b = $('startBtn'), n = S.jobs.filter(runnable).length; b.textContent = S.running ? 'Stop' : 'Start'; b.classList.toggle('stop', S.running); b.disabled = !S.running && !n;
+  const run = S.jobs.filter(j => j.state === 'running'); let t, f = 0;
+  if (S.running) { const l = S.jobs.filter(j => (S.batch || []).includes(j.id)); f = l.reduce((a, j) => a + (j.state === 'done' || j.state === 'failed' ? 1 : (j.pct || 0) / 100), 0) / Math.max(1, l.length); const d = l.filter(j => ['done', 'failed'].includes(j.state)).length; t = `${Math.min(l.length, d + 1)} of ${l.length}` + (run[0] ? `   ${run[0].stage} ${run[0].name}` : '') + (run[0] && run[0].fps ? `   ${Math.round(run[0].fps)} fps` : ''); window.tx.busy(f); }
+  else { const d = S.jobs.filter(j => j.state === 'done').length; t = n ? `${n} ${n === 1 ? 'file' : 'files'} ready` : d ? 'All done' : S.jobs.length ? 'Nothing ready to start' : 'Add files to begin'; f = !n && d ? 1 : 0; }
+  $('ovText').textContent = t; $('ovBar').style.width = f * 100 + '%';
+  $('destMode').value = S.o.destMode; const j = job(); $('destPath').textContent = '\u200e' + (S.o.destMode === 'dir' ? S.o.dest || 'Choose a folder' : j && j.info ? j.info.dir : 'Next to each source file'); $('destPath').disabled = S.o.destMode === 'src';
+}
+function renderAll(light) { renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
+
+// ------------------------------------------------------------------ dialogs
+function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: 'btn red', 'data-go': 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
+function settingsBox() {
+  const en = S.engine || {}, st = el('p', {}, 'Checks GitHub for a newer version.');
+  const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
+  const par = el('select', { onchange: () => { S.o.parallel = +par.value; persist(); pump(); } }, [1, 2, 3, 4].map(n => el('option', { value: n, selected: n === S.o.parallel }, n === 1 ? 'One at a time' : n + ' at once')));
+  const up = el('button', { class: 'btn sm', onclick: async () => { up.disabled = true; st.textContent = 'Checking…'; try { const u = await call(window.tx.checkUpdate); if (u.newer) { st.textContent = `Version ${u.latest} is available.`; up.textContent = 'Install and restart'; up.onclick = async () => { up.disabled = true; try { await call(window.tx.installUpdate); } catch (e) { st.textContent = e.message; } }; } else st.textContent = 'You have the latest version.'; } catch (e) { st.textContent = /404/.test(e.message) ? 'No release has been published yet.' : 'Couldn’t check for updates. Are you online?'; } up.disabled = false; } }, 'Check for updates');
+  modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
+    row('FFmpeg', el('div', {}, en.ok ? `Version ${en.version}` : 'Not found'), en.path || ''), el('button', { class: 'link', onclick: async () => { S.engine = await call(window.tx.locate); engineUI(); settingsBox(); } }, 'Use a different FFmpeg'),
+    row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st));
+}
+window.tx.on('upd:progress', (p) => { const e = $('mbox').querySelector('p:last-of-type'); if (e && p.total) e.textContent = `Downloading ${Math.round(p.got / p.total * 100)}%`; });
+async function watchBox() {
+  let dir = S.o.watchDir; const path = el('button', { class: 'path', onclick: async () => { const d = await call(window.tx.folder, 'Choose a folder to watch'); if (d) { dir = d; path.textContent = '\u200e' + d; } } }, '\u200e' + (dir || 'Choose a folder'));
+  const ps = el('select', {}, allPresets().map(p => el('option', { value: p.id, selected: p.id === (S.o.watchPreset || S.o.lastPreset) }, `${p.group || 'Yours'}: ${p.name}`)));
+  const auto = el('input', { type: 'checkbox', checked: S.o.watchAuto });
+  modal('Watch folder', el('div', {}, el('p', {}, 'New files that land in this folder are added once they finish copying. Files already there are left alone.'), row('Folder', path), row('Preset', ps), el('label', { class: 'chk' }, auto, 'Start transcoding straight away')), [['Start watching', async () => { if (!dir) return false; Object.assign(S.o, { watchDir: dir, watchPreset: ps.value, watchAuto: auto.checked }); persist(); try { await call(window.tx.watch, dir); } catch { return false; } $('watchbar').hidden = false; $('watchDir').textContent = dir; $('watchDir').title = dir; }]]);
+}
+window.tx.on('watch:file', async (f) => { const l = await addPaths([f], { preset: S.o.watchPreset }); if (!S.o.watchAuto) return; for (const j of l) if (runnable(j)) { j.state = 'waiting'; S.batch = S.running ? [...S.batch, j.id] : [j.id]; } if (l.length) { S.running = true; pump(); } });
+
+// ------------------------------------------------------------------ wiring
+function engineUI() {
+  const e = S.engine; $('xp').hidden = !e || !e.ok && false; if (!e) return;
+  if (!e.ok) { $('xpText').textContent = 'FFmpeg not found'; $('xp').hidden = false; modal('FFmpeg is missing', 'This copy of the app was built without FFmpeg. Install it (on a Mac: brew install ffmpeg), or choose the folder that holds ffmpeg and ffprobe in Settings.'); return; }
+  const on = e.xp.encode; $('xp').hidden = e.platform !== 'win32' && !on; $('xp').querySelector('.dot').classList.toggle('on', on); $('xpText').textContent = on ? 'XPression codec ready' : 'XPression codec not installed'; $('xpCfg').hidden = !(on && e.xp.configure);
+}
+const addFiles = async () => { const l = await call(window.tx.pick); if (l.length) addPaths(l); };
+$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
+$('watchStop').onclick = () => { window.tx.watch(null); $('watchbar').hidden = true; };
+$('clearBtn').onclick = () => { S.jobs = S.jobs.filter(j => j.state !== 'done'); S.sel = new Set([...S.sel].filter(id => S.jobs.some(j => j.id === id))); if (!S.sel.size && S.jobs[0]) S.sel.add(S.jobs[0].id); S.lead = [...S.sel][0] || null; renderAll(); };
+$('psearch').oninput = renderPresets;
+document.querySelector('.tabs').onclick = (e) => { const t = e.target.dataset.tab; if (t) { S.tab = t; renderJob(true); $('pane').scrollTop = 0; } };
+let scrubT; $('scrub').oninput = () => { const j = job(); if (!j || !j.info) return; const r = j.info.video ? j.info.video.rate.v : 25; j.t = Math.round($('scrub').value / 1000 * j.info.duration * r) / r; $('tcnow').textContent = tc(j.t, r); clearTimeout(scrubT); scrubT = setTimeout(() => showFrame(j), 120); };
+const mark = (k) => { const j = job(); if (j && j.info) change({ [k]: tc(j.t, j.info.video ? j.info.video.rate.v : 25) }, true); };
+$('setIn').onclick = () => mark('inT'); $('setOut').onclick = () => mark('outT'); $('clrTrim').onclick = () => change({ inT: '', outT: '' }, true);
+for (const k of ['inT', 'outT']) $(k).onchange = (e) => change({ [k]: e.target.value.trim() }, true);
+$('destMode').onchange = async (e) => { S.o.destMode = e.target.value; if (S.o.destMode === 'dir' && !S.o.dest) { S.o.dest = await call(window.tx.folder, 'Save finished files to') || ''; if (!S.o.dest) S.o.destMode = 'src'; } persist(); renderFoot(); };
+$('destPath').onclick = async () => { const d = await call(window.tx.folder, 'Save finished files to'); if (d) { S.o.dest = d; persist(); renderFoot(); } };
+$('template').onchange = (e) => { S.o.template = e.target.value.trim() || '{name}_{format}_{codec}'; e.target.value = S.o.template; persist(); };
+let depth = 0; addEventListener('dragenter', (e) => { e.preventDefault(); depth++; $('dragover').hidden = false; }); addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; $('dragover').hidden = true; } }); addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); depth = 0; $('dragover').hidden = true; const l = [...e.dataTransfer.files].map(f => window.tx.pathFor(f)).filter(Boolean); if (l.length) addPaths(l); });
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('modal').hidden = true; if (!$('modal').hidden) { if (e.key === 'Enter') { const g = $('mbox').querySelector('[data-go]'); if (g && e.target.tagName === 'INPUT') g.click(); } return; }
+  if ((e.metaKey || e.ctrlKey) && e.key === 'o') { e.preventDefault(); addFiles(); } if (/INPUT|SELECT/.test(e.target.tagName) && e.target.type !== 'range') return;
+  if (e.key === 'i') mark('inT'); if (e.key === 'o' && !e.metaKey && !e.ctrlKey) mark('outT'); if ((e.metaKey || e.ctrlKey) && e.key === 'a') { e.preventDefault(); S.sel = new Set(S.jobs.map(j => j.id)); renderAll(true); }
+  if (e.target.id === 'qlist') { if (e.key === 'Delete' || e.key === 'Backspace') selected().forEach(remove); const n = S.jobs.findIndex(j => j.id === S.lead) + (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0); if (/^Arrow(Up|Down)$/.test(e.key) && S.jobs[n]) { e.preventDefault(); pick(S.jobs[n]); } }
+});
+(async () => {
+  const st = await call(window.tx.load); Object.assign(S.o, st.ui || {}); S.user = st.presets || []; if (!allPresets().some(p => p.id === S.o.lastPreset)) S.o.lastPreset = 'xp-4444';
+  $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
+  S.engine = await call(window.tx.status); engineUI(); renderAll(true);
+})();
+window.__S = S; window.__add = addPaths;

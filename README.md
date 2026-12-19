@@ -1,0 +1,59 @@
+# AB LIVE Transcoder
+
+Converts video and audio between formats and frame rates, on Windows and Mac. Built for broadcast: native XPression AVI, Blackmagic HyperDeck and ATEM formats, XDCAM, DNxHD, ProRes, web formats and audio delivery.
+
+## Using it
+
+1. Drop in files, a folder, or any image from a numbered sequence.
+2. Pick a preset. The white and red strip shows what is going in and what is coming out.
+3. Change anything you need to, then press **Start**.
+
+Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch folder** converts whatever lands in a folder.
+
+## XPression AVI
+
+XPression's own codec (XPVC) belongs to Ross and only exists for Windows, so it can't be shipped inside this app.
+
+| Where you are | What to use |
+|---|---|
+| Windows PC with XPression, or with Ross's codec installer | **XPression AVI** presets. These write real XPVC files with fill and key, and can read XPVC files too. |
+| Mac, or a PC without the codec | **ProRes 4444 for XPression**, which XPression imports. |
+| Anywhere, going through Ross's XPression Video Coder | **Uncompressed AVI** |
+
+Quality and colour settings for XPVC are Ross's: open them with **Codec settings** at the top of the window.
+
+## Frame rate conversion
+
+| Method | What it does |
+|---|---|
+| Repeat or drop frames | Sharpest. Best for graphics, and for 25 to 50 |
+| Blend frames | Smoother, slightly soft |
+| Motion compensated | Builds new in-between frames. Slow |
+| Change speed to fit | Keeps every frame (23.976 to 25, for example). Sound stays in pitch |
+
+Interlaced output is built from real fields at twice the frame rate. Interlaced sources are deinterlaced only when they need to be.
+
+## Not supported
+
+- **Blackmagic RAW (.braw)** and **RED (.r3d)**: both need their maker's own decoder. Export from DaVinci Resolve first.
+
+## Building
+
+Every push to `main` builds the Mac `.dmg` and the Windows installer and portable `.exe`. Raise `version` in `package.json` and the workflow also publishes a Release, which installed copies can update to. See `SIGNING.md` for code signing.
+
+```
+npm install
+npm run fetch-ffmpeg     # or have ffmpeg and ffprobe on your PATH
+npm start
+npm test                 # quick checks
+npm run test:matrix      # about 500 real transcodes, takes a while
+```
+
+- `src/formats.js`: every codec, container, size, rate and preset
+- `src/command.js`: turns settings into FFmpeg arguments
+- `src/engine.js`: reads files and runs jobs
+- `native/vfwbridge.c`: the Windows helper that drives Ross's codec (`native/build.sh` rebuilds it)
+
+## Licence
+
+GPL-3.0-or-later. The installers include FFmpeg 6.1.1, built with GPL parts such as x264 and x265. Fonts are under the SIL Open Font Licence.

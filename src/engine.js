@@ -1,0 +1,239 @@
+// Finds FFmpeg, reads media files, and runs jobs.
+'use strict';
+const fs = require('fs'), os = require('os'), path = require('path');
+const { spawn, execFile } = require('child_process');
+const F = require('./formats'), Cmd = require('./command');
+
+const WIN = process.platform === 'win32', EXE = WIN ? '.exe' : '';
+const exists = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const run = (bin, args, o = {}) => new Promise((res) => execFile(bin, args, { maxBuffer: 64 << 20, windowsHide: true, timeout: 60000, ...o }, (e, so, se) => res({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, out: so, err: String(se || (e && e.message) || ''), failed: !!e })));
+
+class Engine {
+  constructor(opts = {}) {
+    this.resources = opts.resources || path.join(__dirname, '..');         // holds ffmpeg/ and native/
+    this.custom = opts.ffmpeg || '';
+    this.stateFile = opts.stateFile || path.join(os.tmpdir(), 'ablive-xpvc.bin');
+    this.wrap = process.env.ABLIVE_BRIDGE_WRAP || '';                      // tests run the Windows bridge through Wine
+    this.caps = null; this.xp = { encode: false, decode: false };
+  }
+  locate() {
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64', dirs = [];
+    if (this.custom) dirs.push(fs.existsSync(this.custom) && fs.statSync(this.custom).isDirectory() ? this.custom : path.dirname(this.custom));
+    dirs.push(path.join(this.resources, 'ffmpeg', `${process.platform}-${arch}`), path.join(this.resources, 'ffmpeg', `${process.platform}-x64`));
+    dirs.push(...(process.env.PATH || '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin');
+    for (const d of dirs) if (d && exists(path.join(d, 'ffmpeg' + EXE)) && exists(path.join(d, 'ffprobe' + EXE))) return { ffmpeg: path.join(d, 'ffmpeg' + EXE), ffprobe: path.join(d, 'ffprobe' + EXE) };
+    return null;
+  }
+  async init() {
+    const bin = this.locate(); this.bin = bin;
+    if (!bin) { this.caps = null; return this.status(); }
+    const [ver, enc, fil] = await Promise.all([run(bin.ffmpeg, ['-hide_banner', '-version']), run(bin.ffmpeg, ['-hide_banner', '-encoders']), run(bin.ffmpeg, ['-hide_banner', '-filters'])]);
+    const names = (t) => new Set(String(t).split('\n').map(l => l.trim().split(/\s+/)[1]).filter(Boolean));
+    this.caps = { version: (String(ver.out).match(/version (\S+)/) || [])[1] || '?', encoders: names(enc.out), filters: names(fil.out), hw: [] };
+    // a graphics-card encoder being listed doesn't mean the hardware is there, so try each one
+    await Promise.all(['videotoolbox', 'nvenc', 'qsv', 'amf'].map(async (k) => {
+      if (!this.caps.encoders.has('h264_' + k)) return;
+      const r = await run(bin.ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=640x360:r=25:d=0.2', '-pix_fmt', k === 'qsv' ? 'nv12' : 'yuv420p', '-c:v', 'h264_' + k, '-f', 'null', '-'], { timeout: 15000 });
+      if (!r.failed) this.caps.hw.push(k);
+    }));
+    await this.findBridge();
+    return this.status();
+  }
+  status() {
+    const missing = this.caps ? Object.entries(F.V).filter(([, v]) => v.enc && v.enc !== 'copy' && v.enc !== 'rawvideo' && !this.caps.encoders.has(v.enc)).map(([k]) => k) : [];
+    const missingA = this.caps ? Object.entries(F.A).filter(([, v]) => v.enc && v.enc !== 'copy' && !this.caps.encoders.has(v.enc)).map(([k]) => k) : [];
+    return { ok: !!this.bin, path: this.bin && this.bin.ffmpeg, version: this.caps && this.caps.version, hw: this.caps ? this.caps.hw : [], missing, missingA, xp: this.xp, platform: process.platform };
+  }
+
+  // ---------------------------------------------------------------- XPression bridge
+  bridgeSpawn(args, stdio, exe) { exe = exe || this.bridge; return this.wrap ? spawn(this.wrap, [exe, ...args], { stdio }) : spawn(exe, args, { stdio, windowsHide: true }); }
+  async findBridge() {
+    this.bridge = null; this.xp = { encode: false, decode: false };
+    if (!WIN && !this.wrap) return;
+    for (const a of ['x64', 'ia32']) {
+      const exe = path.join(this.resources, 'native', 'bin', `vfwbridge-${a}.exe`); if (!exists(exe)) continue;
+      const r = await new Promise((res) => { let o = ''; const c = this.bridgeSpawn(['info'], ['ignore', 'pipe', 'ignore'], exe); c.stdout.on('data', d => o += d); c.on('error', () => res('')); c.on('close', () => res(o)); });
+      try { const j = JSON.parse(r); if (j.encode || j.decode) { this.bridge = exe; this.xp = j; return; } } catch { /* codec or architecture not present */ }
+    }
+  }
+  configureXp() { return new Promise((res, rej) => { if (!this.bridge) return rej(new Error('The XPression Video Codec is not installed on this PC.')); const c = this.bridgeSpawn(['configure', '--state', this.stateFile], ['ignore', 'ignore', 'pipe']); let e = ''; c.stderr.on('data', d => e += d); c.on('close', k => k ? rej(new Error(bridgeError(e))) : res(true)); c.on('error', rej); }); }
+
+  // ---------------------------------------------------------------- reading files
+  async probe(file, seqRate) {
+    if (!this.bin) throw new Error('FFmpeg was not found.');
+    const ext = path.extname(file).toLowerCase();
+    if (ext === '.braw') throw new Error('Blackmagic RAW can only be decoded with Blackmagic’s own software. Export it from DaVinci Resolve (DNxHR HQX or ProRes), then add that file.');
+    if (ext === '.r3d') throw new Error('RED RAW can only be decoded with RED’s own software. Export it from DaVinci Resolve first.');
+    let target = file, sequence = null;
+    if (SEQ_EXT.test(file)) { sequence = findSequence(file); if (sequence) target = sequence.pattern; }
+    const rate = F.parseRate(seqRate) || F.rateById('25');
+    const r = await run(this.bin.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', ...(sequence ? ['-framerate', Cmd.fr(rate), '-start_number', String(sequence.start)] : []), target]);
+    let j; try { j = JSON.parse(r.out); } catch { j = {}; }
+    if (!j.streams || !j.streams.length) throw new Error('This file could not be read. It may be damaged, still recording, or not a media file.');
+    const info = { path: target, source: file, name: sequence ? sequence.name : path.basename(file), dir: path.dirname(file), size: sequence ? sequence.bytes : +j.format.size || 0, duration: sequence ? sequence.count * rate.d / rate.n : +j.format.duration || 0, sequence, container: (j.format.format_name || '').split(',')[0], video: null, audio: [] };
+    const vs = j.streams.find(s => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
+    if (vs) {
+      const q = (x) => { const [n, d] = String(x || '0/0').split('/').map(Number); return n && d ? { n, d, v: n / d } : null; };
+      const avg = q(vs.avg_frame_rate), raw = q(vs.r_frame_rate);
+      let use = avg && avg.v > 0.9 && avg.v < 481 ? avg : raw || { n: 25, d: 1, v: 25 };
+      if (raw && Math.abs(raw.v - use.v) / use.v < 0.01) use = raw;
+      let rt = sequence ? rate : F.snapRate(use.n, use.d);
+      let vfr = false;
+      if (!sequence && !F.rateById(rt.id)) { const near = F.RATES.reduce((a, b) => Math.abs(b.v - use.v) < Math.abs(a.v - use.v) ? b : a); if (Math.abs(near.v - use.v) / use.v < 0.02) { rt = near; vfr = true; } else if (raw && F.rateById(F.snapRate(raw.n, raw.d).id)) { rt = F.snapRate(raw.n, raw.d); vfr = true; } }
+      const sar = (() => { const [a, b] = String(vs.sample_aspect_ratio || '1:1').split(':').map(Number); return a && b ? a / b : 1; })();
+      const tag = (k) => { const e = Object.entries(vs.tags || {}).find(([n]) => n.toLowerCase() === k); return e && e[1]; };
+      const rot = Math.abs(+(((vs.side_data_list || []).find(d => d.rotation != null) || {}).rotation || 0)) % 180 === 90;
+      const fo = vs.field_order; const field = fo === 'tt' || fo === 'bt' ? 'tff' : fo === 'bb' || fo === 'tb' ? 'bff' : 'progressive';
+      const alpha = /^(yuva|rgba|bgra|argb|abgr|gbrap|ya8|ya16|pal8)/.test(vs.pix_fmt || '') && !(vs.pix_fmt === 'pal8' && !/png|gif|webp/.test(vs.codec_name)) || tag('alpha_mode') === '1';
+      const tagStr = String(vs.codec_tag_string || '');
+      const unknown = !vs.codec_name || vs.codec_name === 'unknown' || !vs.pix_fmt;
+      info.video = { w: rot ? vs.height : vs.width, h: rot ? vs.width : vs.height, sar: rot ? 1 / sar : sar, rate: rt, vfr, field, interlaced: field !== 'progressive', scanUnknown: (!fo || fo === 'unknown') && !sequence && [576, 486, 480, 1080].includes(vs.height) && rt.v < 31 && (unknown || /^(rawvideo|v210|dvvideo|cfhd|utvideo|magicyuv)$/.test(vs.codec_name)), pix: vs.pix_fmt || 'bgra', codec: vs.codec_name, matrix: vs.color_space, transfer: vs.color_transfer, hdr: /smpte2084|arib-std-b67/.test(vs.color_transfer || ''), alpha, frames: +vs.nb_frames || 0 };
+      if (!info.duration && +vs.duration) info.duration = +vs.duration;
+      if (unknown) {
+        if (tagStr === 'XPVC') {
+          info.video.undecodable = 'xpvc'; info.video.alpha = true; info.video.pix = 'bgra'; info.video.codec = 'XPVC';
+          if (!this.xp.decode) info.warning = process.platform === 'win32' ? 'This is an XPression AVI. Install the Ross XPression Video Codec on this PC to convert it.' : 'This is an XPression AVI. Ross only make that codec for Windows, so it has to be converted on a PC with XPression installed.';
+        } else throw new Error(`The video codec in this file (${tagStr.replace(/[^\w]/g, '') || 'unknown'}) can't be decoded.`);
+      }
+      info.video.label = codecLabel(vs, info.video);
+    }
+    info.audio = j.streams.filter(s => s.codec_type === 'audio').map((s, n) => ({ n, codec: s.codec_name, channels: s.channels || 2, rate: +s.sample_rate || 48000, bits: +s.bits_per_raw_sample || s.bits_per_sample || 0, lang: s.tags && s.tags.language }));
+    const tc = [j.format.tags, ...j.streams.map(s => s.tags)].filter(Boolean).map(t => t.timecode || t.TIMECODE).find(Boolean);
+    info.timecode = tc || null;
+    if (!info.video && !info.audio.length) throw new Error('There is no video or audio in this file.');
+    return info;
+  }
+  // one frame as PNG bytes
+  async frame(info, t, width = 960) {
+    if (!info.video) return null;
+    t = Math.max(0, Math.min(t, Math.max(0, info.duration - 1 / info.video.rate.v)));
+    const vf = ['-frames:v', '1', '-vf', `${info.video.interlaced ? 'bwdif,' : ''}scale=${Math.min(width, info.video.w)}:-2,setsar=1,format=${info.video.alpha ? 'rgba' : 'rgb24'}`, '-f', 'image2pipe', '-c:v', 'png', '-'];
+    if (info.video.undecodable) {
+      if (!this.xp.decode) return null;
+      const d = this.bridgeSpawn(['decode', '--in', this.bridgePath(info.path), '--start', String(Math.floor(t * info.video.rate.v + 0.001)), '--count', '1'], ['ignore', 'pipe', 'ignore']);
+      return collect(spawn(this.bin.ffmpeg, ['-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-video_size', `${info.video.w}x${info.video.h}`, '-i', 'pipe:0', ...vf], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }), d);
+    }
+    const a = Cmd.BASE.slice(); if (info.sequence) a.push('-framerate', Cmd.fr(info.video.rate), '-start_number', String(info.sequence.start));
+    if (info.video.alpha && info.video.codec === 'vp9') a.push('-c:v', 'libvpx-vp9');
+    return collect(spawn(this.bin.ffmpeg, [...a, '-ss', t.toFixed(4), '-i', info.path, ...vf], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }));
+  }
+  bridgePath(p) { return this.wrap ? 'Z:' + p.replace(/\//g, '\\') : p; }
+
+  // ---------------------------------------------------------------- running a job
+  // returns { promise, cancel }. onProgress({ pct, fps, speed, stage, eta })
+  start(info, settings, outBase, onProgress) {
+    const job = { procs: new Set(), cancelled: false, log: [] }, tmp = [], made = [];
+    const self = this, p = Cmd.plan(info, settings);
+    const t0 = Date.now();
+    const report = (stage, frac, x = {}) => { const el = (Date.now() - t0) / 1000; onProgress && onProgress({ stage, pct: Math.max(0, Math.min(1, frac)) * 100, eta: frac > 0.01 ? el * (1 - frac) / frac : null, ...x }); };
+    const proc = (bin, args, stdio) => { job.log.push([path.basename(bin), ...args].map(a => /[\s;'"\[\]|&()]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : a).join(' ')); const c = spawn(bin, args, { stdio, windowsHide: true }); job.procs.add(c); c.on('close', () => job.procs.delete(c)); return c; };
+    const done = (c, name) => new Promise((res, rej) => { let e = ''; if (c.stderr) c.stderr.on('data', d => { e = (e + d).slice(-8000); }); c.on('error', rej); c.on('close', (k) => { if (job.cancelled) return rej(new Error('Cancelled')); if (k === 0 || c.stoppedByUs) return res(e); const err = new Error(name === 'bridge' ? bridgeError(e) : friendly(e)); err.detail = e; rej(err); }); });
+    const decoder = () => { if (!self.xp.decode) throw new Error(info.warning || 'The XPression Video Codec is needed to read this file.'); const r = info.video.rate.v, st = Math.round(p.start * r), n = Math.max(1, Math.round(p.dur * r)); const c = self.bridgeSpawn(['decode', '--in', self.bridgePath(info.path), '--start', String(st), '--count', String(n)], ['ignore', 'pipe', 'pipe']); job.procs.add(c); c.on('close', () => job.procs.delete(c)); return c; };
+    // If the receiving program stops early the sender would block for ever on a full pipe, so stop it too (that isn't its fault).
+    const link = (from, to) => { from.stdout.pipe(to.stdin); to.stdin.on('error', () => { }); to.on('close', () => setTimeout(() => { if (from.exitCode == null && from.signalCode == null) { from.stoppedByUs = true; from.kill('SIGKILL'); } }, 800)); };
+    const partName = (f) => { const e = path.extname(f); return f.slice(0, f.length - e.length) + '.part' + e; };
+
+    const exec = async () => {
+      if (p.errors.length) throw new Error(p.errors[0]);
+      const pipeIn = info.video && info.video.undecodable && p.video && !p.video.copy;
+      // 1. loudness is measured first, then corrected in one clean gain move
+      let measured = null; const wantLoud = p.s.loudness !== 'off' && p.audio.length && !p.copyAudio;
+      if (wantLoud) {
+        measured = [];
+        for (let i = 0; i < p.audio.length; i++) {
+          report('Measuring loudness', 0);
+          const e = await done(proc(self.bin.ffmpeg, Cmd.buildMeasure(info, p, i), ['ignore', 'ignore', 'pipe']), 'ffmpeg');
+          const m = e.match(/\{[^{}]*"input_i"[^{}]*\}/); let j = null; try { j = JSON.parse(m[0]); } catch { /* fall through */ }
+          measured.push(j && isFinite(+j.input_i) && +j.input_i > -70 ? j : null);      // silence has no loudness to correct
+        }
+      }
+      const parts = p.video && p.video.alpha === 'pair' ? ['fill', 'key'] : [null];
+      for (let k = 0; k < parts.length; k++) {
+        const part = parts[k], suffix = part ? `_${part.toUpperCase()}` : '', ext = p.container.ext;
+        const span = (f) => (k + f) / parts.length, stage = part ? `Making ${part}` : 'Transcoding';
+        if (p.s.container === 'seq') {
+          const dir = outBase + suffix; fs.mkdirSync(dir, { recursive: true }); made.push(dir);
+          const name = path.basename(outBase) + suffix;
+          await runFF(Cmd.build(info, p, { out: path.join(dir.replace(/%/g, '%%'), `${name.replace(/%/g, '%%')}_%05d.${F.V[p.s.vcodec].ext}`), wav: path.join(dir, `${name}.wav`), part, measured, caps: self.caps, pipeIn }), pipeIn, (f, x) => report(stage, span(f), x));
+          continue;
+        }
+        const out = `${outBase}${suffix}.${ext}`, work = partName(out); tmp.push(work);
+        if (p.native) {
+          if (!self.xp.encode) throw new Error(process.platform === 'win32' || self.wrap ? 'The XPression Video Codec is not installed on this PC. Install XPression or Ross’s codec installer, or use “ProRes 4444 for XPression”.' : 'Native XPression AVI needs Ross’s codec, which is Windows only. On a Mac, use “ProRes 4444 for XPression”, which XPression imports.');
+          const o = p.video, bits = o.pix === 'bgra' ? 32 : 24; let pcm = null;
+          if (p.audio.length && part !== 'key') { pcm = path.join(os.tmpdir(), `ablive-${process.pid}-${Date.now()}.pcm`); tmp.push(pcm); report('Preparing audio', 0); await done(proc(self.bin.ffmpeg, Cmd.buildNativeAudio(info, p, { out: pcm, measured }), ['ignore', 'ignore', 'pipe']), 'ffmpeg'); }
+          const ff = proc(self.bin.ffmpeg, Cmd.buildNativeVideo(info, p, { part, caps: self.caps, pipeIn }), [pipeIn ? 'pipe' : 'ignore', 'pipe', 'pipe']);
+          const waits = [done(ff, 'ffmpeg')];
+          if (pipeIn) { const d = decoder(); link(d, ff); waits.push(done(d, 'bridge')); }
+          const a = ['encode', '--w', o.pix === 'bgr24' ? Math.ceil(o.w / 4) * 4 : o.w, '--h', o.h, '--num', o.rate.n, '--den', o.rate.d, '--bits', bits, '--out', self.bridgePath(work), '--state', self.bridgePath(self.stateFile)];
+          if (pcm) a.push('--pcm', self.bridgePath(pcm), '--ar', p.audio[0].rate, '--ac', p.audio[0].ch, '--abits', p.s.acodec === 'pcm24' ? 24 : 16);
+          const br = self.bridgeSpawn(a.map(String), ['pipe', 'ignore', 'pipe']); job.procs.add(br); br.on('close', () => job.procs.delete(br)); job.log.push('vfwbridge ' + a.join(' '));
+          const total = Math.max(1, p.outDur * o.rate.v); let t1 = Date.now();
+          br.stderr.on('data', (d) => { const m = String(d).match(/frame=(\d+)/g); if (m) { const n = +m[m.length - 1].slice(6); report(stage, span(Math.min(0.999, n / total)), { fps: n / ((Date.now() - t1) / 1000) }); } });
+          link(ff, br); waits.push(done(br, 'bridge'));
+          const r = await Promise.allSettled(waits); const bad = r[r.length - 1].status === 'rejected' ? r[r.length - 1] : r.find(x => x.status === 'rejected'); if (bad) { for (const c of job.procs) c.kill(); throw bad.reason; }
+        } else {
+          await runFF(Cmd.build(info, p, { out: work, part, measured, caps: self.caps, pipeIn }), pipeIn, (f, x) => report(stage, span(f), x));
+          if (p.s.vcodec === 'prores' && p.s.container === 'mov' && p.video.alpha === 'keep') fixAlphaDepth(work);
+        }
+        fs.renameSync(work, out); made.push(out);
+      }
+      report('Done', 1);
+      return { files: made, plan: p, seconds: (Date.now() - t0) / 1000, log: job.log };
+    };
+    async function runFF(args, pipeIn, onp) {
+      const c = proc(self.bin.ffmpeg, args, [pipeIn ? 'pipe' : 'ignore', 'pipe', 'pipe']); const waits = [done(c, 'ffmpeg')];
+      if (pipeIn) { const d = decoder(); link(d, c); waits.push(done(d, 'bridge')); }
+      let buf = ''; const x = {};
+      c.stdout.on('data', (d) => { buf += d; const l = buf.split('\n'); buf = l.pop(); for (const s of l) { const [k, v] = s.split('='); if (k === 'fps') x.fps = +v; if (k === 'speed') x.speed = parseFloat(v) || 0; if (k === 'out_time_us' || k === 'out_time_ms') { const t = +v / 1e6; if (t >= 0 && p.outDur) onp(Math.min(0.999, t / p.outDur), x); } } });
+      const r = await Promise.allSettled(waits); if (r[0].status === 'rejected') { const b = r[1] && r[1].status === 'rejected' && /codec/i.test(r[1].reason.message) ? r[1] : r[0]; throw b.reason; }
+    }
+    const promise = exec().catch((e) => { if (!job.cancelled) e.log = job.log; if (p.s.container === 'seq' && job.cancelled) for (const d of made) fs.rmSync(d, { recursive: true, force: true }); throw e; }).finally(() => { for (const f of tmp) { try { fs.unlinkSync(f); } catch { /* renamed or never made */ } } });
+    return { promise, log: job.log, cancel() { job.cancelled = true; for (const c of job.procs) { try { c.kill('SIGKILL'); } catch { } } } };
+  }
+}
+
+function collect(c, feeder) { return new Promise((res) => { const b = []; if (feeder) { feeder.stdout.pipe(c.stdin); c.stdin.on('error', () => { }); feeder.on('error', () => { }); } c.stdout.on('data', d => b.push(d)); c.on('error', () => res(null)); c.on('close', () => res(b.length ? Buffer.concat(b) : null)); }); }
+const bridgeError = (e) => (String(e).match(/error=(.*)/) || [])[1] || 'The XPression codec stopped unexpectedly.';
+function friendly(e) {
+  const t = String(e);
+  if (/No space left/i.test(t)) return 'The disk is full.';
+  if (/Permission denied|Operation not permitted|Read-only file system/i.test(t)) return 'The app isn’t allowed to write to that folder. Choose another destination.';
+  if (/No such file/i.test(t)) return 'The file or destination folder has moved or been unplugged.';
+  if (/moov atom not found/i.test(t)) return 'This file was never finished (no index), so it can’t be read.';
+  const l = t.split('\n').map(s => s.replace(/^\[[^\]]*\]\s*/, '').trim()).filter(s => s && !/Conversion failed|^Error (opening|while)/i.test(s));
+  return l[0] || 'FFmpeg stopped without an explanation.';
+}
+// Some FFmpeg versions label ProRes 4444 with a key as 24-bit, and players then ignore the key. Set it to 32-bit.
+function fixAlphaDepth(file) {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const size = fs.fstatSync(fd).size, h = Buffer.alloc(16); let pos = 0;
+    while (pos + 8 <= size) {
+      fs.readSync(fd, h, 0, 16, pos); let n = h.readUInt32BE(0); const id = h.toString('latin1', 4, 8); if (n === 1) n = Number(h.readBigUInt64BE(8)); if (n === 0) n = size - pos; if (n < 8) return false;
+      if (id === 'moov') { const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, pos); for (const t of ['ap4h', 'ap4x']) { const i = b.indexOf(t, 0, 'latin1'); if (i > 0) { const at = i + 4 + 8 + 2 + 2 + 12 + 4 + 4 + 8 + 4 + 2 + 32; if (b.readUInt16BE(at) === 24) { const d = Buffer.from([0, 32]); fs.writeSync(fd, d, 0, 2, pos + at); } return true; } } return false; }
+      pos += n;
+    }
+  } finally { fs.closeSync(fd); }
+  return false;
+}
+
+// ---------------------------------------------------------------- image sequences
+const SEQ_EXT = /\.(png|tga|tiff?|dpx|exr|jpe?g|bmp)$/i;
+function findSequence(file) {
+  const dir = path.dirname(file), m = path.basename(file).match(/^(.*?)(\d+)(\.[^.]+)$/); if (!m) return null;
+  const [, pre, num, ext] = m, pad = num.length; const set = new Map();
+  for (const f of fs.readdirSync(dir)) if (f.startsWith(pre) && f.toLowerCase().endsWith(ext.toLowerCase())) { const d = f.slice(pre.length, f.length - ext.length); if (/^\d+$/.test(d) && (d.length === pad || (d.length > pad && !d.startsWith('0')))) set.set(+d, f); }
+  let a = +num, b = +num; while (set.has(a - 1)) a--; while (set.has(b + 1)) b++;
+  if (b - a < 1) return null;
+  const st = fs.statSync(file).size, esc = (s) => s.replace(/%/g, '%%');
+  const name = (pre.replace(/[ ._-]+$/, '') || path.basename(dir));
+  return { pattern: path.join(esc(dir), `${esc(pre)}%0${pad}d${ext}`), start: a, count: b - a + 1, name: `${name}${ext}`, bytes: st * (b - a + 1) };
+}
+function codecLabel(s, v) {
+  const p = String(s.profile || ''), n = s.codec_name;
+  const map = { prores: `ProRes ${/^(Proxy|LT|Standard|HQ|4444|XQ|4444XQ)$/.test(p) ? p.replace('Standard', '422').replace('HQ', '422 HQ').replace(/^XQ$/, '4444 XQ') : ''}`, dnxhd: /DNXHR/i.test(p) ? p.replace('DNXHR', 'DNxHR') : 'DNxHD', h264: 'H.264', hevc: 'H.265', mpeg2video: 'MPEG-2', v210: 'v210', rawvideo: 'Uncompressed', qtrle: 'Animation', dvvideo: 'DV', cfhd: 'CineForm', av1: 'AV1', vp9: 'VP9', vp8: 'VP8', targa: 'TGA', png: 'PNG', tiff: 'TIFF', mjpeg: 'JPEG', hap: 'HAP', dpx: 'DPX', exr: 'EXR', gif: 'GIF', ffv1: 'FFV1', utvideo: 'Ut Video' };
+  return (v.undecodable === 'xpvc' ? 'XPression XPVC' : map[n] || String(n).toUpperCase()).trim();
+}
+
+module.exports = { Engine, findSequence, SEQ_EXT, fixAlphaDepth };

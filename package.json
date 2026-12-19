@@ -1,0 +1,96 @@
+{
+  "name": "ablive-transcoder",
+  "productName": "AB LIVE Transcoder",
+  "version": "1.0.0",
+  "description": "Broadcast video and audio transcoder: XPression, Blackmagic and every standard delivery format, with proper frame rate conversion",
+  "author": "AB LIVE",
+  "license": "GPL-3.0-or-later",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/unit.js",
+    "test:matrix": "node test/matrix.js",
+    "fetch-ffmpeg": "node scripts/fetch-ffmpeg.js",
+    "dist:mac": "node scripts/fetch-ffmpeg.js darwin-arm64 darwin-x64 && electron-builder --mac --universal --publish never",
+    "dist:win": "node scripts/fetch-ffmpeg.js win32-x64 && electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "tech.ablive.transcoder",
+    "productName": "AB LIVE Transcoder",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**",
+      "renderer/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "category": "public.app-category.video",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "${productName}-${version}-mac-universal.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "x64ArchFiles": "**/ffmpeg/**",
+      "extraResources": [
+        {
+          "from": "ffmpeg/darwin-arm64",
+          "to": "ffmpeg/darwin-arm64"
+        },
+        {
+          "from": "ffmpeg/darwin-x64",
+          "to": "ffmpeg/darwin-x64"
+        }
+      ],
+      "binaries": [
+        "Contents/Resources/ffmpeg/darwin-arm64/ffmpeg",
+        "Contents/Resources/ffmpeg/darwin-arm64/ffprobe",
+        "Contents/Resources/ffmpeg/darwin-x64/ffmpeg",
+        "Contents/Resources/ffmpeg/darwin-x64/ffprobe"
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "ffmpeg/win32-x64",
+          "to": "ffmpeg/win32-x64"
+        },
+        {
+          "from": "native/bin",
+          "to": "native/bin"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-portable.${ext}"
+    },
+    "afterPack": "build/afterPack.js"
+  }
+}

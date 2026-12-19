@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:">
+<title>AB LIVE Transcoder</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="wordmark"><div class="wm-top"><span>AB</span><span class="wm-live">LIVE</span></div><div class="wm-tag">Live Broadcast Production</div></div>
+    <div class="appname"><b>Transcoder</b><span id="ver"></span></div>
+  </div>
+  <div class="topr">
+    <div class="xp" id="xp" hidden><i class="dot"></i><span id="xpText"></span><button class="link" id="xpCfg" hidden>Codec settings</button></div>
+    <button class="btn" id="watchBtn">Watch folder</button>
+    <button class="btn" id="setBtn">Settings</button>
+    <button class="btn light" id="addBtn">Add files</button>
+  </div>
+</header>
+
+<main id="main">
+  <section class="queue" aria-label="Queue">
+    <div class="phead"><h2>Queue</h2><span class="cnt" id="qCount"></span><button class="link" id="clearBtn" hidden>Clear finished</button></div>
+    <div class="qlist" id="qlist" role="listbox" aria-multiselectable="true" tabindex="0"></div>
+    <div class="watchbar" id="watchbar" hidden><i class="dot on"></i><div><b>Watching</b><span id="watchDir"></span></div><button class="link" id="watchStop">Stop</button></div>
+  </section>
+
+  <section class="work">
+    <div class="drop" id="empty">
+      <div class="dropin">
+        <h1>Drop files to transcode</h1>
+        <p>Video, audio, XPression AVIs and numbered image sequences. Drop a folder to add everything in it.</p>
+        <button class="btn red big" id="addBtn2">Add files</button>
+      </div>
+    </div>
+    <div class="job" id="job" hidden>
+      <div class="io">
+        <div class="side in"><div class="k">In</div><div class="f" id="inF"></div><div class="m" id="inM"></div></div>
+        <div class="arr" aria-hidden="true"></div>
+        <div class="side out"><div class="k">Out</div><div class="f" id="outF"></div><div class="m" id="outM"></div></div>
+      </div>
+      <div class="notes" id="notes"></div>
+      <div class="body">
+        <div class="viewer">
+          <div class="screen" id="screen"><img id="frame" alt="Preview frame"><div class="noframe" id="noframe"></div></div>
+          <div class="scrub"><input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Preview position"><i id="range"></i></div>
+          <div class="trim">
+            <span class="tcnow" id="tcnow">00:00:00:00</span>
+            <button class="btn sm" id="setIn" title="Start from this frame (I)">Set in</button><input id="inT" data-k="inT" placeholder="Start" aria-label="In point" spellcheck="false">
+            <button class="btn sm" id="setOut" title="End at this frame (O)">Set out</button><input id="outT" data-k="outT" placeholder="End" aria-label="Out point" spellcheck="false">
+            <button class="link" id="clrTrim">Full clip</button>
+          </div>
+          <div class="result" id="result" hidden></div>
+        </div>
+        <div class="settings" id="settings">
+          <div class="tabs" role="tablist"><button role="tab" data-tab="video">Video</button><button role="tab" data-tab="picture">Picture</button><button role="tab" data-tab="audio">Audio</button><button role="tab" data-tab="more">Timecode</button><button role="tab" data-tab="log">Command</button></div>
+          <div class="pane" id="pane"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="presets" aria-label="Presets">
+    <div class="phead"><h2>Presets</h2><button class="link" id="savePreset">Save current</button></div>
+    <div class="psearch"><input id="psearch" placeholder="Find a preset" aria-label="Find a preset" spellcheck="false"></div>
+    <div class="plist" id="plist"></div>
+  </aside>
+</main>
+
+<footer class="foot">
+  <div class="dest"><label>Save to<select id="destMode"><option value="src">Same folder as the source</option><option value="dir">A chosen folder</option></select></label><button class="path" id="destPath" title="Change folder"></button></div>
+  <label class="tmpl">File name<input id="template" spellcheck="false" title="{name} {format} {codec} {preset} {date}"></label>
+  <div class="overall"><div class="ot" id="ovText"></div><div class="bar"><i id="ovBar"></i></div></div>
+  <button class="btn red start" id="startBtn" disabled>Start</button>
+</footer>
+
+<div class="modal" id="modal" hidden><div class="mbox" role="dialog" aria-modal="true" id="mbox"></div></div>
+<div class="dragover" id="dragover" hidden><b>Drop to add to the queue</b></div>
+<script src="../src/formats.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
