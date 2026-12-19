@@ -19,8 +19,8 @@ const swap = (o, env) => execFileSync(process.execPath, [__filename, 'swap', JSO
   } else if (process.platform === 'win32') {
     const p = path.join(T, 'Portable App.exe'), n = path.join(T, 'new.exe'); fs.writeFileSync(p, 'old'); fs.copyFileSync(find(/win-portable\.exe$/), n); const size = fs.statSync(n).size;
     swap({ file: n, fl: 'win-portable' }, { PORTABLE_EXECUTABLE_FILE: p }); await until(() => fs.statSync(p).size === size && !fs.existsSync(n), 'portable swap'); console.log('update ok: portable app replaced');
-    const exe = path.join(process.env.LOCALAPPDATA, 'Programs', 'ablive-transcoder', 'AB LIVE Transcoder.exe'), set = find(/win-x64\.exe$/);
-    const asar = path.join(path.dirname(exe), 'resources', 'app.asar');
-    for (const k of ['install', 'update over it']) { if (fs.existsSync(asar)) fs.writeFileSync(asar, 'old'); swap({ file: set, fl: 'win' }); await until(() => fs.existsSync(exe) && fs.existsSync(asar) && fs.statSync(asar).size > 10000, k); console.log('update ok: installer,', k); await new Promise(r => setTimeout(r, 8000)); }
+    const set = find(/win-x64\.exe$/), roots = [path.join(process.env.LOCALAPPDATA, 'Programs'), process.env.ProgramFiles, process.env['ProgramFiles(x86)']];
+    const where = () => roots.flatMap(r => ['AB LIVE Transcoder', 'ablive-transcoder'].map(n => path.join(r, n, 'resources', 'app.asar'))).find(f => fs.existsSync(f)) || '';
+    for (const k of ['install', 'update over it']) { const old = where(); if (old) fs.writeFileSync(old, 'old'); swap({ file: set, fl: 'win' }); await until(() => where() && fs.statSync(where()).size > 10000, k); console.log('update ok: installer,', k, where()); await new Promise(r => setTimeout(r, 8000)); }
   }
 })().catch((e) => { console.error(e.message); process.exit(1); });
