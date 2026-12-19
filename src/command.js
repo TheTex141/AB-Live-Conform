@@ -420,7 +420,8 @@ function buildMeasure(info, p, tracks, level) {
   return ['-hide_banner', '-nostdin', '-nostats', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', g.join(';'), ...tracks.flatMap(i => ['-map', `[m${i}]`]), '-f', 'null', '-'].map(String);
 }
 function readMeasure(text, i) {
-  const at = text.lastIndexOf(`[ebur128@m${i} `); if (at < 0) return null;
+  const at = Math.max(text.lastIndexOf(`[ebur128@m${i} @`), text.lastIndexOf(`[m${i} @`));       // FFmpeg 6.0 leaves the filter's name out
+  if (at < 0) throw new Error('The sound in this file could not be measured.');
   const t = text.slice(at), I = parseFloat((t.match(/I:\s+(\S+) LUFS/) || [])[1]), tp = parseFloat((t.match(/Peak:\s+(\S+) dBFS/) || [])[1]);
   return isFinite(I) && I > -70 && (isFinite(tp) || !/Peak:/.test(t)) ? { i: I, tp: tp + 0.05 } : null;      // the meter rounds to 0.1 dB, so lean to the safe side
 }
