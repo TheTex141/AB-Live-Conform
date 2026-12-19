@@ -40,6 +40,7 @@ function plan(info, raw) {
     let rate = s.fps === 'same' ? v.rate : F.parseRate(s.fps);
     if (!rate) { out.errors.push('That frame rate is not valid.'); rate = v.rate; }
     let wantInt = s.scan === 'same' ? srcInt : s.scan !== 'progressive';
+    if (s.vcodec === 'prores' && s.encoder !== 'cpu' && wantInt) { s.encoder = 'cpu'; notes.push('Interlaced ProRes needs the processor encoder, so that will be used.'); }
     if (wantInt && (!vc.interlace || s.encoder !== 'cpu' && vc.hw)) { wantInt = false; if (s.scan !== 'same' || srcInt) notes.push(`${vc.hw && s.encoder !== 'cpu' ? 'The graphics-card encoder' : vc.name} is progressive only, so the picture will be deinterlaced.`); }
     if (wantInt && rate.v > 31) rate = F.snapRate(rate.n, rate.d * 2);          // 1080i50 = 25 frames, 50 fields
     o.field = !wantInt ? 'progressive' : s.scan === 'same' ? srcField : s.scan;
@@ -98,6 +99,7 @@ function plan(info, raw) {
       else if (can) o.alpha = 'keep';
       else { o.alpha = 'flat'; notes.push(`${vc.name} ${prof[1]} can't carry a key, so transparent areas will be black. Pick a fill + key format to keep it.`); }
     } else if (s.alpha === 'pair') notes.push('This source has no key, so only one file will be made.');
+    if (s.vcodec === 'prores' && s.encoder === 'videotoolbox') o.pix = o.alpha === 'keep' ? 'ayuv64le' : /4444/.test(s.vprofile) ? 'p410le' : 'p210le';      // what Apple's encoder takes
     // frame rate method
     o.ratio = rate.v / v.rate.v; o.speed = s.fpsMethod === 'conform' && Math.abs(o.ratio - 1) > 1e-6 ? o.ratio : 1;
     o.through = srcInt && o.interlaced && H === v.h && (Math.abs(o.ratio - 1) < 1e-6 || o.speed !== 1);      // fields can pass straight through
@@ -207,7 +209,9 @@ function videoFilters(info, p, part, caps) {          // part: 'key' renders the
   }
   // transparency that the target can't hold is composited over black (in RGB, before any colour conversion)
   if (aSrc && o.alpha === 'flat' && part !== 'key') { f.push(`format=${deep ? 'gbrap10le' : 'gbrap'}`, 'premultiply=inplace=1', `format=${deep ? 'gbrp10le' : 'gbrp'}`); const i = cols.findIndex(x => x.startsWith('in_color_matrix')); if (i >= 0) { f.splice(f.length - 3, 0, `scale=in_color_matrix=${inMat}`); cols.splice(i, 1); } }
-  f.push(`scale=${w}:${h}:${flags}${cols.length ? ':' + cols.join(':') : ''}`);
+  // already exactly what the encoder wants? Then don't push every pixel through the scaler for nothing
+  const same = !resized && !rgbIn && !rgbOut && !part && v.pix === o.pix && !/^yuvj/.test(v.pix) && v.range !== 'pc' && inMat === outMat && !(caps && caps.hwdec) && !f.some(x => /^(format|scale|zscale)=/.test(x));
+  if (!same) f.push(`scale=${w}:${h}:${flags}${cols.length ? ':' + cols.join(':') : ''}`);
   const outPix = o.pix === 'pal8' ? 'rgb24' : o.pix === 'dv' ? 'yuv420p' : o.pix;
   f.push(`format=${outPix}`);
   if (after) f.push(after);
@@ -224,6 +228,7 @@ function videoFilters(info, p, part, caps) {          // part: 'key' renders the
     if (o.through && o.srcField !== o.field) f.push(`fieldorder=${o.field}`);
     f.push(`setfield=${o.field}`);
   } else f.push('setfield=prog');
+  if (/^(p[24]10|ayuv64)le$/.test(outPix)) f.push(`format=${outPix}`);             // adding bars can change the layout
   if (o.pix === 'pal8') f.push('split[ga][gb];[ga]palettegen=stats_mode=diff[gp];[gb][gp]paletteuse=dither=sierra2_4a');
   return f.join(',');
 }
@@ -238,7 +243,9 @@ function videoEncoder(p, caps, info) {
   const s = p.s, o = p.video, vc = F.V[s.vcodec], a = [], int = o.interlaced && !o.psf, gop = Math.max(1, Math.round(o.rate.v));
   const rate = () => [`-b:v`, `${s.kbps}k`, '-maxrate', `${Math.round(s.kbps * 1.5)}k`, '-bufsize', `${s.kbps * 2}k`];
   switch (s.vcodec) {
-    case 'prores': a.push('-c:v', 'prores_ks', '-profile:v', { proxy: 0, lt: 1, '422': 2, hq: 3, '4444': 4, '4444xq': 5 }[s.vprofile], '-vendor', 'apl0'); if (/4444/.test(s.vprofile)) a.push('-alpha_bits', o.alpha === 'keep' ? 16 : 0); if (int) a.push('-flags', '+ildct'); break;
+    case 'prores':
+      if (s.encoder === 'videotoolbox') { a.push('-c:v', 'prores_videotoolbox', '-profile:v', { proxy: 'proxy', lt: 'lt', '422': 'standard', hq: 'hq', '4444': '4444', '4444xq': 'xq' }[s.vprofile], '-allow_sw', 1); break; }
+      a.push('-c:v', 'prores_ks', '-profile:v', { proxy: 0, lt: 1, '422': 2, hq: 3, '4444': 4, '4444xq': 5 }[s.vprofile], '-vendor', 'apl0'); if (/4444/.test(s.vprofile)) a.push('-alpha_bits', o.alpha === 'keep' ? 16 : 0); if (int) a.push('-flags', '+ildct'); break;
     case 'dnx': a.push('-c:v', 'dnxhd'); if (o.dnx.kbps) a.push('-b:v', `${o.dnx.kbps}M`); else a.push('-profile:v', o.dnx.profile); if (int) a.push('-flags', '+ildct'); break;
     case 'uncompressed':
       if (s.vprofile === 'v210') a.push('-c:v', 'v210'); else if (s.vprofile === 'r210') a.push('-c:v', 'r210'); else a.push('-c:v', 'rawvideo');
@@ -352,6 +359,7 @@ function inputArgs(info, p, opts = {}) {
   if (p.end != null) a.push('-to', p.end.toFixed(6));
   if (info.sequence) a.push('-framerate', fr(v.rate), '-start_number', info.sequence.start);
   if (v && v.alpha && !opts.noVideo) { if (v.codec === 'vp9') a.push('-c:v', 'libvpx-vp9'); if (v.codec === 'vp8') a.push('-c:v', 'libvpx'); }
+  if (opts.hwdec) a.push('-hwaccel', 'videotoolbox');
   a.push('-i', info.path);
   return a;
 }
@@ -364,7 +372,7 @@ function build(info, p, opts) {
   if (opts.pipeIn) {                                  // XPVC source: decoded frames arrive on stdin, sound still comes from the AVI
     a.splice(a.indexOf('-nostdin'), 1);
     a.push('-f', 'rawvideo', '-pix_fmt', 'bgra', '-video_size', `${info.video.w}x${info.video.h}`, '-framerate', fr(info.video.rate), '-i', 'pipe:0', '-vn', ...inputArgs(info, p, { noVideo: true })); aIn = 1;
-  } else a.push(...inputArgs(info, p));
+  } else a.push(...inputArgs(info, p, { hwdec: o && !o.copy && opts.caps && opts.caps.hwdec }));
   const au = opts.part === 'key' ? { graph: [], maps: [], args: ['-an'] } : audioGraph(info, p, opts.measured, aIn);
   const g = [...au.graph], seq = s.container === 'seq';
   if (o && !o.copy) g.unshift(`[${vIn}:v:0]${videoFilters(info, p, opts.part, opts.caps)}[v]`);
@@ -403,9 +411,18 @@ function buildNativeAudio(info, p, opts) {
   const s = p.s, au = audioGraph(info, p, opts.measured, 0);
   return [...BASE, ...inputArgs(info, p, { noVideo: true }), '-filter_complex', au.graph.join(';'), '-map', au.maps[0], '-f', s.acodec === 'pcm24' ? 's24le' : 's16le', '-c:a', s.acodec === 'pcm24' ? 'pcm_s24le' : 'pcm_s16le', opts.out].map(String);
 }
-function buildMeasure(info, p, i, level) {            // level: also measure the result of a planned gain + limiter
-  const t = p.audio[i], pre = audioPre(p, t); if (level) pre.push(...levelFilters(p.s, level.gain, level.limit, t.rate), `aresample=${t.rate}`);
-  return ['-hide_banner', '-nostdin', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', `[0:a:${t.src}]${[...pre, 'loudnorm=print_format=json'].join(',')}[m]`, '-map', '[m]', '-f', 'null', '-'].map(String);
+// Loudness and true peak of the given tracks, all in one read of the file. level: measure the result of a planned gain + limiter instead
+function buildMeasure(info, p, tracks, level) {
+  const g = tracks.map((i) => {
+    const t = p.audio[i], pre = audioPre(p, t); if (level) pre.push(...levelFilters(p.s, level.gain, level.limit, t.rate), `aresample=${t.rate}`);
+    return `[0:a:${t.src}]${[...pre, `ebur128@m${i}=framelog=quiet${level ? '' : ':peak=true'}`].join(',')}[m${i}]`;
+  });
+  return ['-hide_banner', '-nostdin', '-nostats', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', g.join(';'), ...tracks.flatMap(i => ['-map', `[m${i}]`]), '-f', 'null', '-'].map(String);
+}
+function readMeasure(text, i) {
+  const at = text.lastIndexOf(`[ebur128@m${i} `); if (at < 0) return null;
+  const t = text.slice(at), I = parseFloat((t.match(/I:\s+(\S+) LUFS/) || [])[1]), tp = parseFloat((t.match(/Peak:\s+(\S+) dBFS/) || [])[1]);
+  return isFinite(I) && I > -70 && (isFinite(tp) || !/Peak:/.test(t)) ? { i: I, tp: tp + 0.05 } : null;      // the meter rounds to 0.1 dB, so lean to the safe side
 }
 
 // ---------------------------------------------------------------- words for the interface
@@ -421,4 +438,4 @@ function describe(p) {
   return r;
 }
 
-module.exports = { plan, build, buildNativeVideo, buildNativeAudio, buildMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
+module.exports = { plan, build, buildNativeVideo, buildNativeAudio, buildMeasure, readMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };

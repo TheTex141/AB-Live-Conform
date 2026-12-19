@@ -60,8 +60,9 @@ handle('files:pick', async () => {
 });
 function expand(list) {                              // folders → their media; numbered stills → one entry per sequence
   const out = [], seen = new Set();
-  const add = (f) => { let key = f; if (SEQ_EXT.test(f)) { const q = findSequence(f); if (q) key = q.pattern + q.start; } if (!seen.has(key)) { seen.add(key); out.push(f); } };
-  for (const p of list) { let st; try { st = fs.statSync(p); } catch { continue; } if (st.isDirectory()) fs.readdirSync(p).sort().map(n => path.join(p, n)).filter(f => isMedia(f)).forEach(add); else add(p); }
+  const dirs = new Map(), names = (d) => { if (!dirs.has(d)) dirs.set(d, fs.readdirSync(d)); return dirs.get(d); };     // each folder is only read once
+  const add = (f) => { if (seen.has(f)) return; seen.add(f); if (SEQ_EXT.test(f)) { const q = findSequence(f, names(path.dirname(f))); if (q) for (const m of q.members) seen.add(m); } out.push(f); };
+  for (const p of list) { let st; try { st = fs.statSync(p); } catch { continue; } if (st.isDirectory()) [...names(p)].sort().map(n => path.join(p, n)).filter(f => isMedia(f)).forEach(add); else add(p); }
   return out;
 }
 handle('files:expand', (l) => expand(l));
@@ -79,7 +80,7 @@ function outBase(info, s, o) {
   const stem = info.sequence ? info.name.replace(/\.[^.]+$/, '') : path.basename(info.source, path.extname(info.source));
   const now = new Date(), z = (n) => String(n).padStart(2, '0');
   let name = clean((o.template || '{name}_{format}_{codec}').replace(/\{(\w+)\}/g, (m, k) => ({ name: stem, format: d.format, codec: d.codec.replace(/\s*\+\s*/g, '').replace(/\s+/g, '-'), preset: o.presetName || 'Custom', date: `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}` })[k] ?? m)) || stem;
-  const dir = o.dest || info.dir; fs.mkdirSync(dir, { recursive: true });
+  const dir = o.dest || info.dir; if (!fs.existsSync(dir)) throw new Error(`The export folder can’t be found: ${dir}. Reconnect the drive or choose another export location.`);
   const ext = p.container.ext ? '.' + p.container.ext : '', sfx = p.video && p.video.alpha === 'pair' ? ['_FILL', '_KEY'] : [''];
   const taken = (b) => [...jobs.values()].some(j => j.base === b) || sfx.some(x => { const f = b + x + ext; return fs.existsSync(f) && (!o.overwrite || path.resolve(f) === path.resolve(info.source)); });
   let b = path.join(dir, name); for (let i = 2; taken(b); i++) b = path.join(dir, `${name}_${i}`);

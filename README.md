@@ -10,6 +10,11 @@ Formerly AB LIVE Transcoder. Converts video and audio between formats and frame 
 
 Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch folder** converts whatever lands in a folder.
 
+## Export location and speed
+- **Export to** (bottom left) saves next to each source file or into any folder you choose. The last six folders stay in the list. If a drive is unplugged, the job stops with a message rather than saving somewhere unexpected.
+- **H.265 sources on a Mac** are read by the video chip, which gives the same pictures several times faster. If it fails, the processor takes over.
+- **ProRes on a Mac** can use Apple's encoder (Video tab, Encoder). It is about four times faster, with slightly less colour detail, so the processor stays the default. Progressive only.
+
 ## Matching audio levels
 
 **Match audio levels**, under the queue, brings every file to the same loudness. Choose a standard (−23 LUFS for EBU R 128, for example), your own target, or match peaks. **Max level** is the ceiling, from −20 to 0 dBTP. If a file can't reach the target without going over the maximum, the maximum wins and the app tells you.

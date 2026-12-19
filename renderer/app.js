@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
 const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, upd: { state: 'idle' },
-  o: { destMode: 'src', dest: '', template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
+  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -30,16 +30,19 @@ async function addPaths(paths, extra) {
   if (!fresh.length) return [];
   if (!S.lead || !extra) { S.lead = fresh[0].id; S.sel = new Set([fresh[0].id]); }
   renderAll();
-  await Promise.all(fresh.map(async (j) => {
+  await pool(fresh, 4, async (j) => {
     try {
       j.info = await call(window.tx.probe, j.path); j.name = j.info.name; j.state = 'ready'; if (j.info.warning) j.warn = j.info.warning;
       if (!j.info.video && !F.C[j.s.container].audio) j.s = presetSettings('wav24');
-      await replan(j); renderQueue(); if (j.id === S.lead) renderJob();
-      if (j.info.video) { const b = await window.tx.frame(j.info, Math.min(j.info.duration * 0.25, 20), 200); if (b.ok) { j.thumb = URL.createObjectURL(new Blob([b.ok], { type: 'image/png' })); renderQueue(); } }
-    } catch (e) { j.state = 'unreadable'; j.error = e.message; renderQueue(); if (j.id === S.lead) renderJob(); }
-  }));
+      await replan(j); queueSoon(); if (j.id === S.lead) renderJob();
+      if (j.info.video) { const b = await window.tx.frame(j.info, Math.min(j.info.duration * 0.25, 20), 200); if (b.ok) { j.thumb = URL.createObjectURL(new Blob([b.ok], { type: 'image/png' })); queueSoon(); } }
+    } catch (e) { j.state = 'unreadable'; j.error = e.message; queueSoon(); if (j.id === S.lead) renderJob(); }
+  });
   renderFoot(); return fresh;
 }
+// a few at a time: a folder of 200 clips shouldn't start 200 programs at once
+async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); })); }
+let queued = 0; const queueSoon = () => { if (!queued) queued = setTimeout(() => { queued = 0; renderQueue(); renderFoot(); }, 60); };
 async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, eff(j.s)); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
 function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
 
@@ -146,7 +149,8 @@ function renderPane() {
         k.push(row('Scan', seg('scan', [opt('same', 'Same'), opt('progressive', 'Progressive'), opt('tff', 'TFF', !vc.interlace), opt('bff', 'BFF', !vc.interlace)], s.scan), s.scan === 'tff' || s.scan === 'bff' ? 'Interlaced. Pick 25 or 50 for 50i, 29.97 or 59.94 for 59.94i.' : vc.interlace ? 'TFF and BFF are interlaced. HD is always TFF.' : `${vc.name} is progressive only.`));
         k.push(row('Conversion', sel('fpsMethod', [opt('repeat', 'Repeat or drop frames'), opt('blend', 'Blend frames'), opt('motion', 'Motion compensated (slow)'), opt('conform', 'Change speed to fit')], s.fpsMethod), { repeat: 'Sharpest. Best for graphics and for doubling or halving a rate.', blend: 'Smoother movement, slightly soft.', motion: 'Builds new in-between frames. Smoothest, but check fast or complex shots.', conform: j.plan && j.plan.speed && j.plan.speed !== 1 ? `Every frame kept. Runs at ${(j.plan.speed * 100).toFixed(2)}% speed, with sound stretched to match at the same pitch.` : 'Every frame kept, played faster or slower. Sound stays at the same pitch.' }[s.fpsMethod]));
         if (vc.hw || vc.q !== 'none' || s.vcodec === 'xpvc' && en.xp && en.xp.configure) k.push(el('div', { class: 'sep' }));
-        if (vc.hw) k.push(row('Encoder', sel('encoder', [opt('cpu', 'Processor (best quality)'), ...en.hw.map(h => opt(h, HW[h] + ' (fast)'))], s.encoder)));
+        const encs = vc.hw ? en.hw.filter(h => vc.hw === true || (vc.hw.includes(h) && en.hwProres)) : [];
+        if (vc.hw === true || encs.length) k.push(row('Encoder', sel('encoder', [opt('cpu', 'Processor (best quality)'), ...encs.map(h => opt(h, HW[h] + ' (fast)'))], s.encoder)));
         if (vc.q === 'crf') {
           k.push(row('Rate control', seg('rateMode', [opt('quality', 'Constant quality'), opt('bitrate', 'Bitrate')], s.rateMode)));
           if (s.rateMode === 'quality') { const o = el('output', {}, s.crf), r = el('input', { type: 'range', min: vc.crf[0] + 8, max: Math.min(vc.crf[2], 45), value: s.crf, 'data-k': 'crf', 'aria-label': 'Quality', oninput: () => { o.textContent = r.value; }, onchange: () => change({ crf: +r.value }) }); k.push(row('Quality', el('div', { class: 'sl' }, r, o), 'Lower numbers look better and make bigger files.')); }
@@ -246,8 +250,17 @@ function renderFoot() {
   if (S.running) { const l = S.jobs.filter(j => (S.batch || []).includes(j.id)); f = l.reduce((a, j) => a + (j.state === 'done' || j.state === 'failed' ? 1 : (j.pct || 0) / 100), 0) / Math.max(1, l.length); const d = l.filter(j => ['done', 'failed'].includes(j.state)).length; t = `${Math.min(l.length, d + 1)} of ${l.length}` + (run[0] ? `   ${run[0].stage} ${run[0].name}` : '') + (run[0] && run[0].fps ? `   ${Math.round(run[0].fps)} fps` : ''); window.tx.busy(f); }
   else { const d = S.jobs.filter(j => j.state === 'done').length; t = n ? `${n} ${n === 1 ? 'file' : 'files'} ready` : d ? 'All done' : S.jobs.length ? 'Nothing ready to start' : 'Add files to begin'; f = !n && d ? 1 : 0; }
   $('ovText').textContent = t; $('ovBar').style.width = f * 100 + '%';
-  $('destMode').value = S.o.destMode; const j = job(); $('destPath').textContent = '\u200e' + (S.o.destMode === 'dir' ? S.o.dest || 'Choose a folder' : j && j.info ? j.info.dir : 'Next to each source file'); $('destPath').disabled = S.o.destMode === 'src';
+  drawDest();
 }
+// ---- export location: next to each source file, or one folder for everything. The last few folders are kept in the list.
+let destKey = '';
+function drawDest(force) {
+  const cur = S.o.destMode === 'dir' ? S.o.dest : '', list = S.o.destRecent || [], key = JSON.stringify([cur, list]); if (key === destKey && !force) return; destKey = key;
+  $('destSel').replaceChildren(...[['', 'Same folder as each source file'], ...[...new Set([cur, ...list])].filter(Boolean).map(d => [d, d]), ['+', 'Choose a folder…']].map(([v, t]) => el('option', { value: v, selected: v === cur }, t)));
+  $('destSel').title = cur || 'Each finished file is saved next to its source file';
+}
+function setDest(d) { S.o.destMode = d ? 'dir' : 'src'; S.o.dest = d; if (d) S.o.destRecent = [d, ...(S.o.destRecent || []).filter(x => x !== d)].slice(0, 6); persist(); drawDest(); }
+async function chooseDest() { const d = await call(window.tx.folder, 'Choose where finished files are exported'); if (d) setDest(d); }
 function renderAll(light) { renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
 
 // ------------------------------------------------------------------ dialogs
@@ -306,8 +319,8 @@ let scrubT; $('scrub').oninput = () => { const j = job(); if (!j || !j.info) ret
 const mark = (k) => { const j = job(); if (j && j.info) change({ [k]: tc(j.t, j.info.video ? j.info.video.rate.v : 25) }, true); };
 $('setIn').onclick = () => mark('inT'); $('setOut').onclick = () => mark('outT'); $('clrTrim').onclick = () => change({ inT: '', outT: '' }, true);
 for (const k of ['inT', 'outT']) $(k).onchange = (e) => change({ [k]: e.target.value.trim() }, true);
-$('destMode').onchange = async (e) => { S.o.destMode = e.target.value; if (S.o.destMode === 'dir' && !S.o.dest) { S.o.dest = await call(window.tx.folder, 'Save finished files to') || ''; if (!S.o.dest) S.o.destMode = 'src'; } persist(); renderFoot(); };
-$('destPath').onclick = async () => { const d = await call(window.tx.folder, 'Save finished files to'); if (d) { S.o.dest = d; persist(); renderFoot(); } };
+$('destSel').onchange = (e) => { const v = e.target.value; if (v === '+') { drawDest(true); chooseDest(); } else setDest(v); };
+$('destBtn').onclick = () => chooseDest();
 $('template').onchange = (e) => { S.o.template = e.target.value.trim() || '{name}_{format}_{codec}'; e.target.value = S.o.template; persist(); };
 let depth = 0; addEventListener('dragenter', (e) => { e.preventDefault(); depth++; $('dragover').hidden = false; }); addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; $('dragover').hidden = true; } }); addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); depth = 0; $('dragover').hidden = true; const l = [...e.dataTransfer.files].map(f => window.tx.pathFor(f)).filter(Boolean); if (l.length) addPaths(l); });

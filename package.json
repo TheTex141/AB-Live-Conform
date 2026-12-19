@@ -1,7 +1,7 @@
 {
   "name": "ablive-conform",
   "productName": "AB LIVE Conform",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Broadcast video and audio transcoder: XPression, Blackmagic and every standard delivery format, with proper frame rate conversion",
   "author": "AB LIVE",
   "license": "GPL-3.0-or-later",
@@ -32,6 +32,11 @@
     "directories": {
       "output": "dist"
     },
+    "electronLanguages": [
+      "en",
+      "en-GB",
+      "en-US"
+    ],
     "mac": {
       "category": "public.app-category.video",
       "target": [
