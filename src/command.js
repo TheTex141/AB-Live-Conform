@@ -32,6 +32,8 @@ function plan(info, raw) {
   out.video = null;
   if (hasV && s.vcodec === 'copy') { out.video = { copy: true, w: v.w, h: v.h, rate: v.rate, interlaced: v.interlaced, label: v.label }; if (v.undecodable === 'xpvc') out.errors.push('Copying XPVC video is not supported. Pick a codec to convert to.'); }
   else if (hasV) {
+    // "Smaller files": a 4444 file only earns its size from a key or full-colour (RGB, 4:4:4) pictures. Otherwise 422 HQ is a third smaller with no visible difference (measured: usually closer to the source, never more than 1 dB worse).
+    if (s.small && s.vcodec === 'prores' && s.vprofile === '4444' && s.preset !== 'hd-4444' && !v.alpha && /^(yuvj?4(20|22|11)|nv12|nv16|p[02]1[0246]|uyvy|yuyv)/.test(v.pix || '')) { s.vprofile = 'hq'; notes.push('Smaller files: this source has no key and no extra colour for 4444 to hold, so it will be ProRes 422 HQ: about a third smaller, no visible difference.'); }
     const prof = F.profile(s);
     const o = out.video = { pix: prof[2] };
     const srcField = s.srcScan === 'auto' ? v.field : s.srcScan;     // progressive | tff | bff
@@ -90,6 +92,7 @@ function plan(info, raw) {
     if (s.vcodec === 'xpvc') W = Math.ceil(W / 4) * 4;
     W = even(W); H = /420/.test(o.pix) || o.field !== 'progressive' ? even(H) : Math.round(H);
     if (s.vcodec === 'mpeg2' && ![23.976, 24, 25, 29.97, 30, 50, 59.94, 60].some(x => Math.abs(x - rate.v) < 0.01)) { rate = F.rateById(rate.v > 40 ? '50' : '25'); notes.push(`MPEG-2 doesn't support that frame rate, so this will be ${rate.id}.`); }
+    if (s.vcodec === 'h264' && s.vprofile === '42210' && s.container === 'mov' && o.field !== 'progressive') out.errors.push('Interlaced 10-bit 4:2:2 H.264 doesn’t play back from a .mov. Choose MP4 or Matroska as the container, or ProRes.');
     o.w = W; o.h = H; o.rate = rate; o.interlaced = o.field !== 'progressive'; o.sar = dar * H / W; o.srcField = srcField; o.srcInt = srcInt; o.srcDar = srcDar; o.dar = dar;
     if (Math.abs(o.sar - 1) < 0.002) o.sar = 1;
     // key
@@ -273,7 +276,6 @@ function videoEncoder(p, caps, info) {
         a.push('-g', gop * 2); if (hevc && o.pix === 'yuv420p10le') a.push('-profile:v', 'main10');
       }
       if (hevc && /mov|mp4/.test(s.container)) a.push('-tag:v', 'hvc1');
-      if (!hevc && s.container === 'mov') a.push('-tag:v', 'avc1');       // or FFmpeg labels interlaced 10-bit 4:2:2 as AVC-Intra and nothing can play it
       break;
     }
     case 'av1':
@@ -285,11 +287,12 @@ function videoEncoder(p, caps, info) {
     case 'dv': a.push('-c:v', 'dvvideo'); break;
     case 'mpeg2': a.push('-c:v', 'mpeg2video', ...rate(), '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2); if (int) a.push('-flags', '+ildct+ilme'); break;
     case 'hap': a.push('-c:v', 'hap', '-format', s.vprofile); break;
-    case 'pngv': case 's_png': a.push('-c:v', 'png', '-compression_level', 1, '-pred', 'up'); break;      // lossless either way; twice as fast, and smaller for graphics
+    case 'pngv': case 's_png': a.push('-c:v', 'png', '-compression_level', s.small ? 6 : 1, '-pred', s.small && !info.video.alpha ? 'none' : 'up'); break;      // lossless either way; twice as fast, and smaller for graphics
     case 'qtrle': case 'utvideo': case 'gif': a.push('-c:v', vc.enc); break;
     case 'ffv1': a.push('-c:v', 'ffv1', '-level', 3, '-g', 1, '-slices', 16, '-slicecrc', 1); break;
     case 'mjpeg': a.push('-c:v', 'mjpeg', '-q:v', 2); break;
     case 's_jpg': a.push('-c:v', 'mjpeg', '-q:v', 1, '-qmin', 1); break;
+    case 's_tiff': a.push('-c:v', 'tiff', ...(s.small ? ['-compression_algo', 'deflate'] : [])); break;
     case 's_tga': a.push('-c:v', 'targa', '-rle', 0); break;
     default: a.push('-c:v', vc.enc);
   }

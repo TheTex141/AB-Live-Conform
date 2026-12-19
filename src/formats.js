@@ -112,7 +112,7 @@
     size: 'same', w: 1920, h: 1080, fit: 'pad', deint: 'bwdif',
     alpha: 'auto', color: 'keep',
     acodec: 'pcm24', akbps: 0, arate: 48000, channels: 'same', tracks: 'all', split: 'same',
-    loudness: 'off', loudT: -18, maxPeak: '', gain: 0, inT: '', outT: '', tc: 'source', tcStart: '10:00:00:00'
+    small: false, loudness: 'off', loudT: -18, maxPeak: '', gain: 0, inT: '', outT: '', tc: 'source', tcStart: '10:00:00:00'
   };
   const P = (id, group, name, note, s) => ({ id, group, name, note, s });
   const PRESETS = [
@@ -121,6 +121,7 @@
     P('xp-avi-1080p50', 'XPression', 'XPression AVI 1080p50', 'Native XPVC at 1080p50', { container: 'avi', vcodec: 'xpvc', vprofile: 'alpha', acodec: 'pcm16', size: '1920x1080', fps: '50', scan: 'progressive' }),
     P('xp-4444', 'XPression', 'ProRes 4444 for XPression', 'Fill + key MOV. Make it on a Mac, import in XPression', { container: 'mov', vcodec: 'prores', vprofile: '4444', acodec: 'pcm16' }),
     P('xp-422', 'XPression', 'ProRes 422 HQ for XPression', 'Full-frame clips, no key', { container: 'mov', vcodec: 'prores', vprofile: 'hq', acodec: 'pcm16' }),
+    P('xp-lossless', 'XPression', 'Lossless MOV for graphics', 'RGB + key, nothing lost and far smaller than uncompressed. For the XPression Video Coder', { container: 'mov', vcodec: 'qtrle', vprofile: 'argb', scan: 'progressive', acodec: 'pcm16' }),
     P('xp-raw', 'XPression', 'Uncompressed AVI', 'RGB + key, to feed the XPression Video Coder', { container: 'avi', vcodec: 'uncompressed', vprofile: 'bgra', acodec: 'pcm16' }),
 
     P('hd-hq', 'Blackmagic', 'HyperDeck ProRes HQ', 'QuickTime, PCM 24-bit', { container: 'mov', vcodec: 'prores', vprofile: 'hq' }),

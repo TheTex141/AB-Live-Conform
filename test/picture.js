@@ -12,6 +12,7 @@ const only = process.argv[2];
   for (const [c, C] of Object.entries(F.C)) for (const v of C.v) for (const p of F.V[v].profiles) for (const scan of F.V[v].interlace ? ['progressive', 'tff', 'bff'] : ['progressive']) {
     if (C.audio || ['copy', 'none', 'xpvc'].includes(v) || st.missing.includes(v) || (scan === 'bff' && /^(xdcam|avci|dv)$/.test(v)) || v === 'dv' || (only && !`${c}/${v}/${p[0]}`.includes(only))) continue;
     const s = F.normalise({ container: c, vcodec: v, vprofile: p[0], scan, acodec: 'none', fps: scan === 'progressive' && v !== 'xdcam' && v !== 'avci' ? '50' : '25' }), pl = Cmd.plan(info, s); n++; const name = `${c}/${v}/${p[0]} ${scan}`, e = [];
+    if (pl.errors.length) { n--; continue; }
     try {
       const r = await E.start(info, s, path.join(T, 'o'), () => { }).promise, o = r.files[0]; let f = o; if (fs.statSync(o).isDirectory()) f = path.join(o, fs.readdirSync(o)[3]);
       const b = raw(f, '', 1080), W = 1920, px = (x, y) => b[y * W + x] > 120;

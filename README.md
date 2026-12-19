@@ -13,6 +13,10 @@ Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch 
 ## Progressive and interlaced
 **Scan** on the Video tab converts either way. **Progressive (p)** turns 50i into 50p, keeping all the movement. **Interlaced (i)** turns 50p into 50i with correct fields. 50i is 25 frames a second made of 50 fields, so most programs, XPression included, list it as 25. Choosing 50 as the frame rate always means 50 full frames unless Interlaced is on.
 
+## Smaller files, same quality
+The switch under the queue (on to start with) drops wasted space only. ProRes 4444 becomes 422 HQ when the source has no key and no RGB or 4:4:4 colour (no visible difference), and PNG and TIFF are packed tighter with identical pictures. Everything else is left alone, including the HyperDeck ProRes 4444 preset and TGA for ATEM.
+For graphics, **Lossless MOV for graphics** keeps every pixel and the key, at a fraction of the size of an uncompressed AVI. For camera footage it is bigger than ProRes.
+
 ## Export location and speed
 - **Export to** (bottom left) saves next to each source file or into any folder you choose. The last six folders stay in the list. If a drive is unplugged, the job stops with a message rather than saving somewhere unexpected.
 - **H.265 sources on a Mac** are read by the video chip, which gives the same pictures several times faster. If it fails, the processor takes over.

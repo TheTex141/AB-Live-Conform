@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
 const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, upd: { state: 'idle' },
-  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
+  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, small: true, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -15,7 +15,7 @@ const persist = () => window.tx.save({ ui: S.o, presets: S.user });
 const allPresets = () => [...F.PRESETS, ...S.user];
 const presetSettings = (id) => { const u = S.user.find(p => p.id === id); return u ? Object.assign(F.normalise(u.s), { preset: id }) : F.preset(id); };
 // settings as they will really run: the queue-wide level, when on, replaces each file's own
-const eff = (s) => S.o.norm.on ? { ...s, loudness: S.o.norm.loudness, loudT: S.o.norm.loudT, maxPeak: S.o.norm.maxPeak, gain: 0 } : s;
+const eff = (x) => { const s = { ...x, small: S.o.small }; return S.o.norm.on ? { ...s, loudness: S.o.norm.loudness, loudT: S.o.norm.loudT, maxPeak: S.o.norm.maxPeak, gain: 0 } : s; };
 const LOUD = [['-23', '−23 LUFS (EBU R 128, UK and Europe)'], ['-24', '−24 LKFS (ATSC A/85, US)'], ['-16', '−16 LUFS (podcasts)'], ['-14', '−14 LUFS (YouTube, Spotify)'], ['custom', 'My own loudness target'], ['peak', 'Match peaks to the maximum level']];
 const presetName = (id) => (allPresets().find(p => p.id === id) || {}).name || 'Custom';
 
@@ -290,6 +290,8 @@ function settingsBox() {
 }
 const normText = () => { const n = S.o.norm, t = n.loudness === 'custom' ? n.loudT : n.loudness; return n.loudness === 'peak' ? `peaks at ${n.maxPeak} dB`.replace('-', '−') : `${t} LUFS, max ${n.maxPeak} dB`.replace(/-/g, '−'); };
 function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}` : 'Off'; }
+function smallUI() { $('smallBtn').setAttribute('aria-checked', String(S.o.small)); $('smallDot').classList.toggle('on', S.o.small); $('smallText').textContent = S.o.small ? 'On: drops wasted space' : 'Off'; $('smallBtn').title = 'ProRes 4444 becomes 422 HQ when the source has no key or extra colour to keep. PNG and TIFF pictures are packed tighter (slower, identical pictures). Other formats are left alone.'; }
+async function setSmall() { S.o.small = !S.o.small; persist(); smallUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); }
 function normBox() {
   const n = S.o.norm, how = el('select', {}, LOUD.map(([v, t]) => el('option', { value: v, selected: v === n.loudness }, t)));
   const tgt = el('input', { type: 'number', min: -60, max: -5, step: 0.5, value: n.loudT }), max = el('input', { type: 'number', min: -20, max: 0, step: 0.5, value: n.maxPeak });
@@ -322,7 +324,7 @@ function engineUI() {
   const on = e.xp.encode; $('xp').hidden = e.platform !== 'win32' && !on; $('xp').querySelector('.dot').classList.toggle('on', on); $('xpText').textContent = on ? 'XPression codec ready' : 'XPression codec not installed'; $('xpCfg').hidden = !(on && e.xp.configure);
 }
 const addFiles = async () => { const l = await call(window.tx.pick); if (l.length) addPaths(l); };
-$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('normBtn').onclick = normBox; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
+$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('normBtn').onclick = normBox; $('smallBtn').onclick = setSmall; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
 $('watchStop').onclick = () => { window.tx.watch(null); $('watchbar').hidden = true; };
 $('clearBtn').onclick = () => { S.jobs = S.jobs.filter(j => j.state !== 'done'); S.sel = new Set([...S.sel].filter(id => S.jobs.some(j => j.id === id))); if (!S.sel.size && S.jobs[0]) S.sel.add(S.jobs[0].id); S.lead = [...S.sel][0] || null; renderAll(); };
 $('psearch').oninput = renderPresets;
@@ -344,7 +346,7 @@ addEventListener('keydown', (e) => {
 });
 (async () => {
   const st = await call(window.tx.load); Object.assign(S.o, st.ui || {}); S.user = st.presets || []; if (!allPresets().some(p => p.id === S.o.lastPreset)) S.o.lastPreset = 'xp-4444';
-  normUI(); $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
+  normUI(); smallUI(); $('template').value = S.o.template; $('ver').textContent = 'v' + await call(window.tx.version); renderAll();
   S.upd = await call(window.tx.updateState); updateUI();
   S.engine = await call(window.tx.status); engineUI(); renderAll(true);
 })();
