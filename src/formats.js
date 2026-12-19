@@ -142,6 +142,10 @@
     P('hap-q', 'Playout', 'HAP Q', 'Media servers, best picture', { container: 'mov', vcodec: 'hap', vprofile: 'hap_q', acodec: 'pcm16' }),
     P('stinger', 'Playout', 'Stinger WebM', 'VP9 with transparency for OBS', { container: 'webm', vcodec: 'vp9', vprofile: 'alpha', crf: 20, acodec: 'opus' }),
 
+    P('png-key', 'Image sequences', 'PNG sequence', 'Folder of PNGs with the key if there is one, plus a WAV', { container: 'seq', vcodec: 's_png', vprofile: 'rgba', scan: 'progressive', acodec: 'pcm24' }),
+    P('png-rgb', 'Image sequences', 'PNG sequence, no key', 'Full-frame PNGs, plus a WAV', { container: 'seq', vcodec: 's_png', vprofile: 'rgb', scan: 'progressive', acodec: 'pcm24' }),
+    P('png-16', 'Image sequences', 'PNG sequence, 16-bit', 'For grading and effects, with key. Big files', { container: 'seq', vcodec: 's_png', vprofile: 'rgba16', scan: 'progressive', acodec: 'pcm24' }),
+
     P('xdcam-i50', 'Broadcast delivery', 'XDCAM HD422 1080i50', 'MXF, 8 mono PCM tracks, −23 LUFS', { container: 'mxf', vcodec: 'xdcam', vprofile: '50', size: '1920x1080', fps: '25', scan: 'tff', acodec: 'pcm24', channels: '8', split: 'mono', tracks: 'first', loudness: '-23' }),
     P('xdcam-i59', 'Broadcast delivery', 'XDCAM HD422 1080i59.94', 'MXF, 8 mono PCM tracks, −24 LKFS', { container: 'mxf', vcodec: 'xdcam', vprofile: '50', size: '1920x1080', fps: '29.97', scan: 'tff', acodec: 'pcm24', channels: '8', split: 'mono', tracks: 'first', loudness: '-24' }),
     P('avci100', 'Broadcast delivery', 'AVC-Intra 100 1080i50', 'MXF, 8 mono PCM tracks', { container: 'mxf', vcodec: 'avci', vprofile: '100', size: '1920x1080', fps: '25', scan: 'tff', acodec: 'pcm24', channels: '8', split: 'mono', tracks: 'first' }),

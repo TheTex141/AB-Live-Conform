@@ -280,7 +280,8 @@ function videoEncoder(p, caps, info) {
     case 'dv': a.push('-c:v', 'dvvideo'); break;
     case 'mpeg2': a.push('-c:v', 'mpeg2video', ...rate(), '-g', o.rate.v > 26 ? 15 : 12, '-bf', 2); if (int) a.push('-flags', '+ildct+ilme'); break;
     case 'hap': a.push('-c:v', 'hap', '-format', s.vprofile); break;
-    case 'qtrle': case 'pngv': case 'utvideo': case 'gif': a.push('-c:v', vc.enc); break;
+    case 'pngv': case 's_png': a.push('-c:v', 'png', '-compression_level', 1, '-pred', 'up'); break;      // lossless either way; twice as fast, and smaller for graphics
+    case 'qtrle': case 'utvideo': case 'gif': a.push('-c:v', vc.enc); break;
     case 'ffv1': a.push('-c:v', 'ffv1', '-level', 3, '-g', 1, '-slices', 16, '-slicecrc', 1); break;
     case 'mjpeg': a.push('-c:v', 'mjpeg', '-q:v', 2); break;
     case 's_jpg': a.push('-c:v', 'mjpeg', '-q:v', 1, '-qmin', 1); break;
