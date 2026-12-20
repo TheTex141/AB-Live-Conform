@@ -78,7 +78,8 @@ handle('job:plan', (info, s) => {
 // ---------- output names
 function outBase(info, s, o) {
   const p = Cmd.plan(info, s), d = Cmd.describe(p), clean = (x) => String(x).replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim();
-  const stem = info.sequence ? info.name.replace(/\.[^.]+$/, '') : path.basename(info.source, path.extname(info.source));
+  const full = info.sequence ? info.name.replace(/\.[^.]+$/, '') : path.basename(info.source, path.extname(info.source));
+  const stem = /\{(format|codec)\}/.test(o.template || '{format}') ? Cmd.cleanStem(full) : full;
   const now = new Date(), z = (n) => String(n).padStart(2, '0');
   let name = clean((o.template || '{name}_{format}_{codec}').replace(/\{(\w+)\}/g, (m, k) => ({ name: stem, format: d.format, codec: d.codec.replace(/\s*\+\s*/g, '').replace(/\s+/g, '-'), preset: o.presetName || 'Custom', date: `${now.getFullYear()}-${z(now.getMonth() + 1)}-${z(now.getDate())}` })[k] ?? m)) || stem;
   const dir = o.dest || info.dir; if (!fs.existsSync(dir)) throw new Error(`The export folder can’t be found: ${dir}. Reconnect the drive or choose another export location.`);

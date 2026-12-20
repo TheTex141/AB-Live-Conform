@@ -439,6 +439,10 @@ function readMeasure(text, i) {
 }
 
 // ---------------------------------------------------------------- words for the interface
+// A file this app already made ends in its format and codec ("_1080i50_ProRes-422-HQ"). Converting it again should replace that, not add to it.
+const codecTag = (n) => n.replace(/^Apple |^GoPro | \(.*/g, '').split(' /')[0].replace(/\s*\+\s*/g, '').replace(/\s+/g, '-').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const TAGS = new RegExp(`(?:_(?:\\d{2,4}(?:×\\d{2,4})?[ip]\\d{2,3}(?:\\.\\d+)?|Audio)_(?:${[...new Set(['DNx', 'XPVC', 'Copy', ...Object.values(F.V).map(v => codecTag(v.name)), ...Object.values(F.A).map(a => codecTag(a.name))])].filter(Boolean).join('|')})[^_]*(?:_\\d{1,2})?)+$`);
+const cleanStem = (stem) => stem.replace(TAGS, '') || stem;
 function describe(p) {
   const s = p.s, o = p.video, r = {};
   if (o) {
@@ -451,4 +455,4 @@ function describe(p) {
   return r;
 }
 
-module.exports = { plan, build, rewrapMxf, buildNativeVideo, buildNativeAudio, buildMeasure, readMeasure, describe, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
+module.exports = { plan, build, rewrapMxf, buildNativeVideo, buildNativeAudio, buildMeasure, readMeasure, describe, cleanStem, solveGain, targetLUFS, ceiling, parseTime, shiftTimecode, dnxMode, videoFilters, BASE, fr };
