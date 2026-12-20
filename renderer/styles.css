@@ -85,6 +85,7 @@ main{display:grid;grid-template-columns:300px minmax(0,1fr) 268px;min-height:0}
 .arr{background:linear-gradient(to top right,var(--text) 49.6%,var(--red) 50%)}
 .notes{margin:0 20px;display:flex;flex-direction:column}
 .note{padding:8px 14px;font-size:13.5px;background:rgba(242,169,59,.1);color:#F6CB85;border-left:3px solid var(--warn);margin-top:6px}
+.note{display:flex;gap:14px;align-items:baseline}.note span{flex:1}.note .link{flex:none}
 .note.err{background:rgba(227,20,31,.14);color:#FFA9AE;border-color:var(--red)}
 
 .body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(300px,1.12fr) minmax(330px,1fr);gap:20px;padding:16px 20px 18px}

@@ -121,6 +121,31 @@ class Engine {
     if (info.video.alpha && info.video.codec === 'vp9') a.push('-c:v', 'libvpx-vp9');
     return collect(keep(spawn(this.bin.ffmpeg, [...a, '-ss', t.toFixed(4), '-i', info.path, ...vf], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })));
   }
+  // Black (or, with a key, empty) frames at the very start and end. Returns null if there are none.
+  // Reads only as far as the first real picture from the front, and only the last second from the back unless that is all black.
+  async black(info) {
+    const v = info.video; if (!v || v.undecodable || !(info.duration > 0) || !this.bin) return null;
+    const fps = v.rate.v, total = Math.max(1, Math.round(info.duration * fps)), W = 160, H = 90, SZ = W * H;
+    const vf = `fps=${Cmd.fr(v.rate)},scale=${W}:${H}:flags=area,${v.alpha ? 'format=gbrap,premultiply=inplace=1,format=gbrp,' : ''}format=gray`;
+    const isBlack = (b, o) => { let n = 0; for (let i = o; i < o + SZ; i++) if (b[i] > 14 && ++n > 3) return false; return true; };      // a few stray bright dots don't count as a picture
+    const read = (from, count, each) => new Promise((res) => {            // each(frame number, black?) returns false to stop
+      const a = Cmd.BASE.slice(); if (info.sequence) a.push('-framerate', Cmd.fr(v.rate), '-start_number', String(info.sequence.start)); if (v.alpha && v.codec === 'vp9') a.push('-c:v', 'libvpx-vp9');
+      if (from > 0) a.push('-ss', ((from - 0.25) / fps).toFixed(6)); a.push('-i', info.path, '-map', '0:v:0', '-vf', vf, ...(count ? ['-frames:v', String(count)] : []), '-f', 'rawvideo', '-');
+      const c = spawn(this.bin.ffmpeg, a, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); let buf = Buffer.alloc(0), k = from, stop = false;
+      c.stdout.on('data', (d) => { if (stop) return; buf = buf.length ? Buffer.concat([buf, d]) : d; let o = 0; for (; o + SZ <= buf.length; o += SZ) if (each(k++, isBlack(buf, o)) === false) { stop = true; c.kill('SIGKILL'); break; } buf = buf.subarray(o); });
+      c.on('error', () => res()); c.on('close', () => res());
+    });
+    let first = -1, seen = 0; await read(0, 0, (k, dark) => { seen = k + 1; if (!dark) { first = k; return false; } });
+    if (first < 0) return seen ? { all: true, start: seen, end: 0 } : null;
+    let last = -1, stop = total;
+    for (let sec = 1; ; sec *= 8) { const from = Math.max(first, total - Math.ceil(sec * fps)); let n = from; last = -1; await read(from, 0, (k, dark) => { n = k + 1; if (!dark) last = k; }); if (n > from) stop = n; if (last >= 0 || from <= first) break; }
+    if (last < 0) last = first;
+    const r = { start: first, end: stop - 1 - last, in: first / fps, out: (last + 1) / fps, sound: false }; if (!r.start && !r.end) return null;
+    if (info.audio.length) for (const [s, d] of [[0, r.start / fps], [r.out, r.end / fps]]) if (d > 0.02 && !r.sound) {      // would trimming cut off something you can hear?
+      const t = await run(this.bin.ffmpeg, ['-hide_banner', '-nostdin', '-ss', s.toFixed(4), '-t', d.toFixed(4), '-i', info.path, '-map', '0:a:0', '-af', 'volumedetect', '-f', 'null', '-']), m = t.err.match(/max_volume:\s+(-?[\d.]+) dB/); if (m && +m[1] > -50) r.sound = true;
+    }
+    return r;
+  }
   bridgePath(p) { return this.wrap ? 'Z:' + p.replace(/\//g, '\\') : p; }
 
   // ---------------------------------------------------------------- running a job

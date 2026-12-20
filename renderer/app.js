@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
 const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, upd: { state: 'idle' },
-  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, small: true, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
+  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, small: true, autoBlack: false, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -34,15 +34,33 @@ async function addPaths(paths, extra) {
     try {
       j.info = await call(window.tx.probe, j.path); j.name = j.info.name; j.state = 'ready'; if (j.info.warning) j.warn = j.info.warning;
       if (!j.info.video && !F.C[j.s.container].audio) j.s = presetSettings('wav24');
+      if (S.o.autoBlack && j.info.video) { j.state = 'reading'; await findBlack(j); j.state = 'ready'; }
       await replan(j); queueSoon(); if (j.id === S.lead) renderJob();
       if (j.info.video) { const b = await window.tx.frame(j.info, Math.min(j.info.duration * 0.25, 20), 200); if (b.ok) { j.thumb = URL.createObjectURL(new Blob([b.ok], { type: 'image/png' })); queueSoon(); } }
+      if (!S.o.autoBlack && j.info.video) blackQueue.push(j), nextBlack();
     } catch (e) { j.state = 'unreadable'; j.error = e.message; queueSoon(); if (j.id === S.lead) renderJob(); }
   });
   renderFoot(); return fresh;
 }
 // a few at a time: a folder of 200 clips shouldn't start 200 programs at once
 async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); })); }
-let queued = 0; const queueSoon = () => { if (!queued) queued = setTimeout(() => { queued = 0; renderQueue(); renderFoot(); }, 60); };
+const blackQueue = []; let blackBusy = 0; async function nextBlack() { if (blackBusy >= 2) return; const j = blackQueue.shift(); if (!j) return; blackBusy++; try { if (S.jobs.includes(j)) await findBlack(j); } finally { blackBusy--; nextBlack(); } }
+let queued = 0; const queueSoon = () => { if (!queued) queued = setTimeout(() => { queued = 0; renderQueue(); renderFoot(); blackUI(); }, 60); };
+// ---- black frames at the start and end: found as files are added, removed only when asked (or always, if set in Settings)
+const frames = (n, r) => `${n} ${n === 1 ? 'frame' : 'frames'} (${(n / r).toFixed(n / r < 1 ? 2 : 1)}s)`;
+const inOut = (j) => { const r = j.info.video.rate.v; return [secs(j.s.inT, r, 0), secs(j.s.outT, r, Infinity)]; };
+function hasBlack(j) { const b = j.black; if (!b || !j.info || !j.info.video) return false; if (b.all) return true; const [a, z] = inOut(j), half = 0.5 / j.info.video.rate.v; return (b.start > 0 && a < b.in - half) || (b.end > 0 && z > b.out + half); }
+function blackText(j) {
+  const b = j.black, r = j.info.video.rate.v, w = j.info.video.alpha ? 'empty' : 'black'; if (b.all) return `Every frame of this clip is ${w}.`;
+  return `This clip has ${[b.start && `${frames(b.start, r)} of ${w} at the start`, b.end && `${frames(b.end, r)} at the end`.replace(') at', b.start ? ') at' : `) of ${w} at`)].filter(Boolean).join(' and ')}.${b.sound ? ' There is sound under it, which would be cut too.' : ''}`;
+}
+async function cutBlack(list) {
+  for (const j of list) { const b = j.black; if (!b || b.all || j.state === 'running') continue; const r = j.info.video.rate.v, [a, z] = inOut(j), half = 0.5 / r; j.cut = { inT: j.s.inT, outT: j.s.outT }; const x = {};
+    if (b.start && a < b.in - half) x.inT = tc(b.in, r); if (b.end && z > b.out + half) x.outT = tc(b.out, r); j.s = { ...j.s, ...x }; if (x.inT) j.t = b.in; if (j.state !== 'waiting') { j.state = 'ready'; j.result = null; } await replan(j); }
+  renderAll();
+}
+async function uncut(j) { Object.assign(j.s, j.cut); j.cut = null; await replan(j); renderAll(); }
+async function findBlack(j) { try { const b = await call(window.tx.black, j.info); if (!S.jobs.includes(j)) return; j.black = b; if (!b) return; if (S.o.autoBlack && !b.all && j.state !== 'running') await cutBlack([j]); else { queueSoon(); if (j.id === S.lead) renderJob(true); } } catch { /* only a hint */ } }
 async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, eff(j.s)); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
 function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
 
@@ -93,10 +111,12 @@ function renderJob(light) {
   $('inF').textContent = i && !i.video ? 'Audio' : it[0]; $('inM').textContent = i ? [i.video ? it[1] : it.join(' '), i.video && i.video.alpha && 'key', i.audio.length ? `${i.audio.length > 1 ? i.audio.length + ' audio tracks' : i.audio[0].channels + ' ch audio'}` : 'no audio', clock(i.duration)].filter(Boolean).join('   ') : '';
   $('outF').textContent = p ? p.format : '–'; $('outM').textContent = p ? [p.codec, p.container, p.audio].filter(Boolean).join('   ') : '';
   const notes = []; if (j.state === 'unreadable') notes.push([j.error, 1]); if (j.warn) notes.push([j.warn, 1]); if (p) { p.errors.forEach(x => notes.push([x, 1])); const x = xpIssue(j.s); if (x) notes.push([x, 1]); p.notes.forEach(x => notes.push([x, 0])); }
+  if (hasBlack(j)) notes.push([blackText(j), 0, j.black.all || j.state === 'running' ? null : () => cutBlack(selected().filter(hasBlack)), n > 1 ? 'Remove from selected' : 'Remove']);
+  else if (j.black && !j.black.all && j.cut) notes.push(['Black frames at the start and end are being left out.', 0, j.state === 'running' ? null : () => uncut(j), 'Keep them']);
   if (i && i.video && i.video.vfr) notes.push([`This recording has a variable frame rate (about ${i.video.rate.id}). It will be made constant.`, 0]);
   if (i && i.video && i.video.scanUnknown && j.s.srcScan === 'auto') notes.push(['This file doesn’t say whether it is interlaced, so it is being treated as progressive. If it is interlaced, set Source scan on the Picture tab.', 0]);
   if (n > 1) notes.unshift([`${n} files selected. Changes apply to all of them.`, 0]);
-  $('notes').replaceChildren(...notes.map(([t, bad]) => el('div', { class: 'note' + (bad ? ' err' : '') }, t)));
+  $('notes').replaceChildren(...notes.map(([t, bad, act, label]) => el('div', { class: 'note' + (bad ? ' err' : '') }, el('span', {}, t), act && el('button', { class: 'link', onclick: act }, label))));
   $('settings').style.visibility = i ? '' : 'hidden';
   for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === S.tab));
   renderPane(); renderResult(j);
@@ -121,7 +141,7 @@ async function showFrame(j) {
   const r = await window.tx.frame(j.info, j.t, 960); if (k !== frameNo) return;
   if (!r.ok) return none('No preview for this file'); const u = URL.createObjectURL(new Blob([r.ok], { type: 'image/png' })); img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = u; }; img.src = u; img.hidden = false; $('noframe').textContent = '';
 }
-function secs(str, fps, d) { const t = String(str || '').trim(); if (!t) return d; const p = t.split(/[:;]/).map(Number); if (p.some(isNaN)) return d; return p.length === 4 ? p[0] * 3600 + p[1] * 60 + p[2] + p[3] / fps : p.reduce((a, x) => a * 60 + x, 0); }
+function secs(str, fps, d) { const t = String(str || '').trim(); if (!t) return d; const p = t.split(/[:;]/).map(Number); if (p.some(isNaN)) return d; return p.length === 4 ? ((p[0] * 3600 + p[1] * 60 + p[2]) * Math.round(fps) + p[3]) / fps : p.reduce((a, x) => a * 60 + x, 0); }
 function trimBar(j) { if (!j.info || !j.info.duration) return; const D = j.info.duration, r = j.info.video ? j.info.video.rate.v : 25, a = Math.min(1, secs(j.s.inT, r, 0) / D), b = Math.min(1, secs(j.s.outT, r, D) / D); $('range').style.left = a * 100 + '%'; $('range').style.width = Math.max(0, b - a) * 100 + '%'; }
 
 // ------------------------------------------------------------------ settings panes
@@ -273,23 +293,25 @@ function drawDest(force) {
 }
 function setDest(d) { S.o.destMode = d ? 'dir' : 'src'; S.o.dest = d; if (d) S.o.destRecent = [d, ...(S.o.destRecent || []).filter(x => x !== d)].slice(0, 6); persist(); drawDest(); }
 async function chooseDest() { const d = await call(window.tx.folder, 'Choose where finished files are exported'); if (d) setDest(d); }
-function renderAll(light) { renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
+function renderAll(light) { blackUI(); renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
 
 // ------------------------------------------------------------------ dialogs
 function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: t === 'Turn off' ? 'btn' : 'btn red', 'data-go': t === 'Turn off' ? null : 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
 function settingsBox() {
   const en = S.engine || {}, st = el('p', {});
   const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
+  const blk = el('input', { type: 'checkbox', checked: S.o.autoBlack, onchange: () => { S.o.autoBlack = blk.checked; persist(); if (blk.checked) cutBlack(S.jobs.filter(j => hasBlack(j) && j.state === 'ready')); } });
   const par = el('select', { onchange: () => { S.o.parallel = +par.value; persist(); pump(); } }, [1, 2, 3, 4].map(n => el('option', { value: n, selected: n === S.o.parallel }, n === 1 ? 'One at a time' : n + ' at once')));
   const up = el('button', { class: 'btn sm' }); st.id = 'updText'; up.id = 'updBtn'; up.onclick = () => S.upd.state === 'ready' ? installUpdate() : S.upd.state === 'manual' ? window.tx.openUrl(S.upd.url) : window.tx.checkUpdate();
   const au = el('input', { type: 'checkbox', checked: S.o.autoUpdate, onchange: () => { S.o.autoUpdate = au.checked; persist(); if (au.checked) window.tx.checkUpdate(); } });
-  modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
+  modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, blk, 'Always remove black frames at the start and end'), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
     row('FFmpeg', el('div', {}, en.ok ? `Version ${en.version}` : 'Not found'), en.path || ''), el('button', { class: 'link', onclick: async () => { S.engine = await call(window.tx.locate); engineUI(); settingsBox(); } }, 'Use a different FFmpeg'),
     row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st, el('label', { class: 'chk' }, au, 'Update automatically')));
   updateUI();
 }
 const normText = () => { const n = S.o.norm, t = n.loudness === 'custom' ? n.loudT : n.loudness; return n.loudness === 'peak' ? `peaks at ${n.maxPeak} dB`.replace('-', '−') : `${t} LUFS, max ${n.maxPeak} dB`.replace(/-/g, '−'); };
 function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}` : 'Off'; }
+function blackUI() { const l = S.jobs.filter(j => hasBlack(j) && !j.black.all && j.state === 'ready'); $('blackbar').hidden = !l.length; $('blackText').textContent = `In ${l.length} ${l.length === 1 ? 'file' : 'files'}`; $('blackAll').textContent = l.length > 1 ? 'Remove from all' : 'Remove'; $('blackAll').onclick = () => cutBlack(l); }
 function smallUI() { $('smallBtn').setAttribute('aria-checked', String(S.o.small)); $('smallDot').classList.toggle('on', S.o.small); $('smallText').textContent = S.o.small ? 'On: drops wasted space' : 'Off'; $('smallBtn').title = 'ProRes 4444 becomes 422 HQ when the source has no key or extra colour to keep. PNG and TIFF pictures are packed tighter (slower, identical pictures). Other formats are left alone.'; }
 async function setSmall() { S.o.small = !S.o.small; persist(); smallUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); }
 function normBox() {

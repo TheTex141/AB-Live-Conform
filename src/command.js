@@ -9,14 +9,14 @@ const fr = (r) => `${r.n}/${r.d}`;
 function parseTime(str, fps) {                     // "90", "1:30", "00:01:30.5", "00:01:30:12" (frames) → seconds, or null
   const t = String(str == null ? '' : str).trim(); if (!t) return null;
   const p = t.split(/[:;]/); if (p.length > 4 || p.some(x => !/^\d+(\.\d+)?$/.test(x))) return null;
-  if (p.length === 4) return +p[0] * 3600 + +p[1] * 60 + +p[2] + +p[3] / (fps || 25);
+  if (p.length === 4) { const f = fps || 25, nom = Math.round(f); return ((+p[0] * 3600 + +p[1] * 60 + +p[2]) * nom + +p[3]) / f; }       // timecode counts frames: at 29.97 that isn't quite clock time
   return p.reduce((a, x) => a * 60 + +x, 0);
 }
 function shiftTimecode(tc, srcFps, outRate, addSeconds) {     // keep clock time, re-express the frames in the new rate
   const m = String(tc || '').match(/^(\d\d):(\d\d):(\d\d)[:;.](\d\d+)$/); if (!m) return null;
   const nomIn = Math.round(srcFps || outRate.v), nom = Math.round(outRate.v);
   const drop = outRate.d === 1001 && nom % 30 === 0;
-  let total = (+m[1] * 3600 + +m[2] * 60 + +m[3]) * nom + Math.round((+m[4] / nomIn + (addSeconds || 0)) * nom);
+  let total = (+m[1] * 3600 + +m[2] * 60 + +m[3]) * nom + Math.round(+m[4] / nomIn * nom + (addSeconds || 0) * (drop ? nom : outRate.v));
   total = ((total % (86400 * nom)) + 86400 * nom) % (86400 * nom);
   let ff = total % nom, s = Math.floor(total / nom); const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = s % 60;
   if (drop && ss === 0 && mm % 10 && ff < nom / 15) ff = nom / 15;       // frame numbers that don't exist in drop-frame
@@ -364,8 +364,9 @@ const LAYOUT = (n) => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1', 16: 'hexade
 // ---------------------------------------------------------------- whole command lines
 function inputArgs(info, p, opts = {}) {
   const a = [], v = info.video;
-  if (p.start) a.push('-ss', p.start.toFixed(6));
-  if (p.end != null) a.push('-to', p.end.toFixed(6));
+  const us = (t) => (Math.floor(t * 1e6 + 1e-3) / 1e6).toFixed(6);            // never round up past the frame
+  if (p.start) a.push('-ss', us(p.start));
+  if (p.end != null) a.push('-to', us(p.end));
   if (info.sequence) a.push('-framerate', fr(v.rate), '-start_number', info.sequence.start);
   if (v && v.alpha && !opts.noVideo) { if (v.codec === 'vp9') a.push('-c:v', 'libvpx-vp9'); if (v.codec === 'vp8') a.push('-c:v', 'libvpx'); }
   if (opts.hwdec) a.push('-hwaccel', 'videotoolbox');

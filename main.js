@@ -67,6 +67,7 @@ function expand(list) {                              // folders → their media;
 }
 handle('files:expand', (l) => expand(l));
 handle('files:probe', async (f, rate) => { await ready; return engine.probe(f, rate); });
+handle('files:black', async (info) => { await ready; return engine.black(info); });
 handle('files:frame', async (info, t, w) => { await ready; const b = await engine.frame(info, t, w); return b ? new Uint8Array(b) : null; });
 handle('job:plan', (info, s) => {
   const p = Cmd.plan(info, s); const d = Cmd.describe(p); let cmd = '';
