@@ -19,6 +19,9 @@ Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch 
 ## Black at the start and end
 Each clip is checked as it's added. If it starts or ends on black (or on empty frames, for clips with a key), the app says how many frames and offers **Remove**, for one file or all of them. It sets the in and out points, so the source is never touched and **Keep them** puts it back. It also says if there is sound under the black, since that would be cut too. **Settings** can do it every time. XPression (XPVC) AVIs aren't checked.
 
+## XPression Clip Store says 50i for a 50p clip
+Clips reach the Clip Store through XPression's INcoder, which has its own **Default Frame Rate** for each watched folder (INcoder Manager, Configuration, Sources). Set it to match your clips. **Settings, Tag file names** adds the INcoder's own `{PG}`, `{UFF}` or `{LFF}` tag to each file name so it is told which it is.
+
 ## Smaller files, same quality
 The switch under the queue (on to start with) drops wasted space only. ProRes 4444 becomes 422 HQ when the source has no key and no RGB or 4:4:4 colour (no visible difference), and PNG and TIFF are packed tighter with identical pictures. Everything else is left alone, including the HyperDeck ProRes 4444 preset and TGA for ATEM.
 For graphics, **Lossless MOV for graphics** keeps every pixel and the key, at a fraction of the size of an uncompressed AVI. For camera footage it is bigger than ProRes.

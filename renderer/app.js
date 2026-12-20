@@ -4,7 +4,7 @@ const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag)
 async function call(fn, ...a) { const r = await fn(...a); if (r.error) { const e = new Error(r.error); e.detail = r.detail; e.log = r.log; throw e; } return r.ok; }
 
 const S = { jobs: [], sel: new Set(), lead: null, engine: null, tab: 'video', running: false, user: [], closed: {}, upd: { state: 'idle' },
-  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, parallel: 1, small: true, autoBlack: false, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
+  o: { destMode: 'src', dest: '', destRecent: [], template: '{name}_{format}_{codec}', overwrite: false, xpTags: false, parallel: 1, small: true, autoBlack: false, autoUpdate: true, watchDir: '', watchAuto: true, lastPreset: 'xp-4444', norm: { on: false, loudness: '-23', loudT: -18, maxPeak: -1 } } };
 let uid = 1;
 const job = () => S.jobs.find(j => j.id === S.lead) || null;
 const selected = () => S.jobs.filter(j => S.sel.has(j.id));
@@ -305,7 +305,7 @@ function pump() {
 }
 async function runJob(j) {
   Object.assign(j, { state: 'running', pct: 0, eta: null, stage: 'Starting', error: null, log: null, detail: '' });
-  try { const r = await call(window.tx.start, j.id, j.info, eff(j.s), { dest: S.o.destMode === 'dir' ? S.o.dest : '', template: S.o.template, overwrite: S.o.overwrite, presetName: presetName(j.s.preset) }); Object.assign(j, r, { state: 'done', pct: 100 }); }
+  try { const r = await call(window.tx.start, j.id, j.info, eff(j.s), { dest: S.o.destMode === 'dir' ? S.o.dest : '', template: S.o.template, overwrite: S.o.overwrite, xpTags: S.o.xpTags, presetName: presetName(j.s.preset) }); Object.assign(j, r, { state: 'done', pct: 100 }); }
   catch (e) { if (e.message === 'Cancelled') j.state = 'ready'; else Object.assign(j, { state: 'failed', error: e.message, detail: e.detail, log: e.log }); }
   pump();
 }
@@ -335,10 +335,11 @@ function settingsBox() {
   const en = S.engine || {}, st = el('p', {});
   const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
   const blk = el('input', { type: 'checkbox', checked: S.o.autoBlack, onchange: () => { S.o.autoBlack = blk.checked; persist(); if (blk.checked) cutBlack(S.jobs.filter(j => hasBlack(j) && j.state === 'ready')); } });
+  const xpt = el('input', { type: 'checkbox', checked: S.o.xpTags, onchange: () => { S.o.xpTags = xpt.checked; persist(); } });
   const par = el('select', { onchange: () => { S.o.parallel = +par.value; persist(); pump(); } }, [1, 2, 3, 4].map(n => el('option', { value: n, selected: n === S.o.parallel }, n === 1 ? 'One at a time' : n + ' at once')));
   const up = el('button', { class: 'btn sm' }); st.id = 'updText'; up.id = 'updBtn'; up.onclick = () => S.upd.state === 'ready' ? installUpdate() : S.upd.state === 'manual' ? window.tx.openUrl(S.upd.url) : window.tx.checkUpdate();
   const au = el('input', { type: 'checkbox', checked: S.o.autoUpdate, onchange: () => { S.o.autoUpdate = au.checked; persist(); if (au.checked) window.tx.checkUpdate(); } });
-  modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, blk, 'Always remove black frames at the start and end'), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('div', { class: 'sep' }),
+  modal('Settings', el('div', {}, row('Run files', par), el('label', { class: 'chk' }, blk, 'Always remove black frames at the start and end'), el('label', { class: 'chk' }, over, 'Replace files that already exist (source files are never replaced)'), el('label', { class: 'chk' }, xpt, 'Tag file names as progressive or interlaced for XPression’s INcoder: {PG}, {UFF}, {LFF}'), el('div', { class: 'sep' }),
     row('FFmpeg', el('div', {}, en.ok ? `Version ${en.version}` : 'Not found'), en.path || ''), el('button', { class: 'link', onclick: async () => { S.engine = await call(window.tx.locate); engineUI(); settingsBox(); } }, 'Use a different FFmpeg'),
     row('XPression codec', el('div', {}, en.xp && en.xp.encode ? en.xp.name || 'Installed' : en.platform === 'win32' ? 'Not installed on this PC' : 'Windows only')), row('Graphics encoders', el('div', {}, (en.hw || []).map(h => HW[h]).join(', ') || 'None found')), el('div', { class: 'sep' }), row('Updates', el('div', {}, up)), st, el('label', { class: 'chk' }, au, 'Update automatically')));
   updateUI();

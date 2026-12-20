@@ -85,7 +85,7 @@ function outBase(info, s, o) {
   const dir = o.dest || info.dir; if (!fs.existsSync(dir)) throw new Error(`The export folder can’t be found: ${dir}. Reconnect the drive or choose another export location.`);
   const ext = p.container.ext ? '.' + p.container.ext : '', sfx = p.video && p.video.alpha === 'pair' ? ['_FILL', '_KEY'] : [''];
   const taken = (b) => [...jobs.values()].some(j => j.base === b) || sfx.some(x => { const f = b + x + ext; return fs.existsSync(f) && (!o.overwrite || path.resolve(f) === path.resolve(info.source)); });
-  let b = path.join(dir, name); for (let i = 2; taken(b); i++) b = path.join(dir, `${name}_${i}`);
+  const tag = o.xpTags ? Cmd.incoderTag(p) : ''; let b = path.join(dir, name + tag); for (let i = 2; taken(b); i++) b = path.join(dir, `${name}_${i}${tag}`);      // the tag stays last
   return b;
 }
 handle('job:start', async (id, info, s, o) => {
