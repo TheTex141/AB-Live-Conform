@@ -60,7 +60,7 @@ async function cutBlack(list) {
   renderAll();
 }
 async function uncut(j) { Object.assign(j.s, j.cut); j.cut = null; await replan(j); renderAll(); }
-async function findBlack(j) { try { const b = await call(window.tx.black, j.info); if (!S.jobs.includes(j)) return; j.black = b; if (!b) return; if (S.o.autoBlack && !b.all && j.state !== 'running') await cutBlack([j]); else { queueSoon(); if (j.id === S.lead) renderJob(true); } } catch { /* only a hint */ } }
+async function findBlack(j) { try { const b = await call(window.tx.black, j.info); j.blackChecked = true; if (!S.jobs.includes(j)) return; j.black = b; if (!b) return; if (S.o.autoBlack && !b.all && j.state !== 'running') await cutBlack([j]); else { queueSoon(); if (j.id === S.lead) renderJob(true); } } catch { /* only a hint */ } }
 async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, eff(j.s)); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
 function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
 
@@ -264,6 +264,40 @@ function savePreset() { const j = job(); if (!j) return modal('Save a preset', '
 const runnable = (j) => j.state === 'ready' && j.plan && !j.plan.errors.length && !xpIssue(j.s) && !(j.info.warning && j.s.vcodec !== 'none' && !F.C[j.s.container].audio);
 function startAll() { if (S.running) { S.running = false; for (const j of S.jobs) { if (j.state === 'waiting') j.state = 'ready'; if (j.state === 'running') window.tx.cancel(j.id); } return renderAll(); }
   const l = S.jobs.filter(runnable); if (!l.length) return; l.forEach(j => { j.state = 'waiting'; }); S.running = true; S.batch = l.map(j => j.id); pump(); }
+// Export all: one set of settings, every file in the queue. Each file keeps only what belongs to it: its in and out points and its source scan.
+function exportAllBox() {
+  if (S.running) return; const lead = job(), CUR = '*', en = S.engine || { missing: [] };
+  const groups = new Map(); for (const p of allPresets()) { const g = p.group || 'Yours'; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(p); }
+  const pick = el('select', {}, lead && lead.info ? el('option', { value: CUR }, `Settings from ${lead.name}`) : null, [...groups].map(([g, l]) => el('optgroup', { label: g }, l.map(p => el('option', { value: p.id, disabled: !!(en.missing.includes(p.s.vcodec) || xpIssue(F.normalise(p.s))) }, p.name)))));
+  if (pick.value !== CUR) pick.value = S.o.lastPreset;
+  const where = el('select', { onchange: async () => { if (where.value === '+') await chooseDest(); else setDest(where.value); fill(); } });
+  const fill = () => { const cur = S.o.destMode === 'dir' ? S.o.dest : ''; where.replaceChildren(...[['', 'Same folder as each source file'], ...[...new Set([cur, ...(S.o.destRecent || [])])].filter(Boolean).map(d => [d, d]), ['+', 'Choose a folder…']].map(([v, t]) => el('option', { value: v, selected: v === cur }, t))); };
+  const blk = el('input', { type: 'checkbox', checked: S.o.autoBlack }), old = el('input', { type: 'checkbox', checked: true }), sum = el('div', { class: 'allsum', role: 'status' });
+  const nDone = S.jobs.filter(j => j.state === 'done').length; let no = 0, list = [];
+  const work = async () => {                         // what each file would become, before anything is changed
+    const k = ++no, go = $('mbox').querySelector('[data-go]'); if (go) go.disabled = true;
+    const { inT, outT, srcScan, ...base } = pick.value === CUR ? lead.s : presetSettings(pick.value), out = [], skip = [];
+    await pool(S.jobs.filter(j => old.checked || j.state !== 'done'), 6, async (j) => {
+      if (!j.info) return skip.push([j, j.state === 'reading' ? 'Still loading' : j.error || 'Can’t be read']);
+      const sound = !j.info.video && !F.C[base.container].audio, from = sound ? (F.C[j.s.container].audio ? j.s : presetSettings('wav24')) : base;       // a sound-only file can't become a video
+      const s = F.normalise({ ...from, inT: j.s.inT, outT: j.s.outT, srcScan: j.s.srcScan }); s.preset = from.preset; let plan; try { plan = await call(window.tx.plan, j.info, eff(s)); } catch (e) { plan = { errors: [e.message] }; }
+      if (runnable({ state: 'ready', plan, s, info: j.info })) out.push({ j, s, plan, sound }); else skip.push([j, plan.errors[0] || xpIssue(s) || j.info.warning || 'Can’t be exported with these settings']);
+    });
+    if (k !== no) return; list = out;
+    const kinds = new Map(); for (const x of out) { const t = [x.plan.format, x.plan.codec, x.plan.container].filter(Boolean).join(' '); kinds.set(t, (kinds.get(t) || 0) + 1); }
+    sum.replaceChildren(...[...kinds].map(([t, n]) => el('p', {}, el('b', {}, `${n} ${n === 1 ? 'file' : 'files'}`), ` to ${t}`)), ...skip.map(([j, why]) => el('p', { class: 'bad' }, `Skipped: ${j.name}. ${why}`)));
+    const b = $('mbox').querySelector('[data-go]'); if (b) { b.disabled = !out.length; b.textContent = out.length ? `Export ${out.length} ${out.length === 1 ? 'file' : 'files'}` : 'Nothing to export'; }
+  };
+  const run = async () => {
+    if (S.running || !list.length) return; const l = list; if (pick.value !== CUR) { S.o.lastPreset = pick.value; persist(); }
+    for (const { j, s, plan } of l) Object.assign(j, { s, plan, state: 'ready', result: null, error: null, cut: null });
+    if (blk.checked) { await pool(l.filter(x => x.j.info.video && !x.j.blackChecked), 3, ({ j }) => findBlack(j)); await cutBlack(l.map(x => x.j).filter(hasBlack)); }
+    const ids = l.map(x => x.j).filter(j => S.jobs.includes(j) && runnable(j)); if (!ids.length) return renderAll(); ids.forEach(j => { j.state = 'waiting'; }); S.running = true; S.batch = ids.map(j => j.id); pump();
+  };
+  fill(); pick.onchange = old.onchange = work;
+  modal('Export all', el('div', {}, row('Settings', pick, 'Used for every file. Files keep their own in and out points.'), row('Export to', where), el('label', { class: 'chk' }, blk, 'Remove black frames at the start and end'), nDone ? el('label', { class: 'chk' }, old, `Include ${nDone} ${nDone === 1 ? 'file' : 'files'} already exported`) : null, sum), [['Export', run]]);
+  work();
+}
 function pump() {
   if (S.running) while (S.jobs.filter(j => j.state === 'running').length < S.o.parallel) { const j = S.jobs.find(j => j.state === 'waiting'); if (!j) break; runJob(j); }
   if (S.running && !S.jobs.some(j => ['running', 'waiting'].includes(j.state))) { S.running = false; const b = S.jobs.filter(j => S.batch.includes(j.id)), bad = b.filter(j => j.state === 'failed').length; window.tx.busy(null, bad ? `Finished, with ${bad} that failed` : `Finished ${b.length} ${b.length === 1 ? 'file' : 'files'}`); }
@@ -277,7 +311,7 @@ async function runJob(j) {
 }
 window.tx.on('job:progress', (d) => { const j = S.jobs.find(x => x.id === d.id); if (!j || j.state !== 'running') return; Object.assign(j, { pct: d.pct, eta: d.eta, stage: d.stage, fps: d.fps }); if (j.el) { const s = j.el.querySelector('.st'), b = j.el.querySelector('.bar i'); if (s) s.textContent = runText(j); if (b) b.style.width = j.pct + '%'; } renderFoot(); });
 function renderFoot() {
-  const b = $('startBtn'), n = S.jobs.filter(runnable).length; b.textContent = S.running ? 'Stop' : 'Start'; b.classList.toggle('stop', S.running); b.disabled = !S.running && !n;
+  const b = $('startBtn'), n = S.jobs.filter(runnable).length; b.textContent = S.running ? 'Stop' : 'Start'; b.classList.toggle('stop', S.running); b.disabled = !S.running && !n; $('allBtn').disabled = S.running || !S.jobs.some(j => j.info);
   const run = S.jobs.filter(j => j.state === 'running'); let t, f = 0;
   if (S.running) { const l = S.jobs.filter(j => (S.batch || []).includes(j.id)); f = l.reduce((a, j) => a + (j.state === 'done' || j.state === 'failed' ? 1 : (j.pct || 0) / 100), 0) / Math.max(1, l.length); const d = l.filter(j => ['done', 'failed'].includes(j.state)).length; t = `${Math.min(l.length, d + 1)} of ${l.length}` + (run[0] ? `   ${run[0].stage} ${run[0].name}` : '') + (run[0] && run[0].fps ? `   ${Math.round(run[0].fps)} fps` : ''); window.tx.busy(f); }
   else { const d = S.jobs.filter(j => j.state === 'done').length; t = n ? `${n} ${n === 1 ? 'file' : 'files'} ready` : d ? 'All done' : S.jobs.length ? 'Nothing ready to start' : 'Add files to begin'; f = !n && d ? 1 : 0; }
@@ -346,7 +380,7 @@ function engineUI() {
   const on = e.xp.encode; $('xp').hidden = e.platform !== 'win32' && !on; $('xp').querySelector('.dot').classList.toggle('on', on); $('xpText').textContent = on ? 'XPression codec ready' : 'XPression codec not installed'; $('xpCfg').hidden = !(on && e.xp.configure);
 }
 const addFiles = async () => { const l = await call(window.tx.pick); if (l.length) addPaths(l); };
-$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('normBtn').onclick = normBox; $('smallBtn').onclick = setSmall; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('savePreset').onclick = savePreset;
+$('addBtn').onclick = $('addBtn2').onclick = addFiles; $('setBtn').onclick = settingsBox; $('watchBtn').onclick = watchBox; $('normBtn').onclick = normBox; $('smallBtn').onclick = setSmall; $('xpCfg').onclick = configureXp; $('startBtn').onclick = startAll; $('allBtn').onclick = exportAllBox; $('savePreset').onclick = savePreset;
 $('watchStop').onclick = () => { window.tx.watch(null); $('watchbar').hidden = true; };
 $('clearBtn').onclick = () => { S.jobs = S.jobs.filter(j => j.state !== 'done'); S.sel = new Set([...S.sel].filter(id => S.jobs.some(j => j.id === id))); if (!S.sel.size && S.jobs[0]) S.sel.add(S.jobs[0].id); S.lead = [...S.sel][0] || null; renderAll(); };
 $('psearch').oninput = renderPresets;

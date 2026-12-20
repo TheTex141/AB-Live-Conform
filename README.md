@@ -13,6 +13,9 @@ Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch 
 ## Progressive and interlaced
 **Scan** on the Video tab converts either way. **Progressive (p)** turns 50i into 50p, keeping all the movement. **Interlaced (i)** turns 50p into 50i with correct fields. 50i is 25 frames a second made of 50 fields, so most programs, XPression included, list it as 25. Choosing 50 as the frame rate always means 50 full frames unless Interlaced is on.
 
+## Export all
+**Export all** (bottom right) uses one set of settings for every file in the queue: a preset, or the settings of the file you have selected. Choose where to export, check what each file will become, and press **Export**. Files keep their own in and out points. Sound-only files stay as sound, and anything that can't be exported is listed with the reason. **Start** still runs each file with its own settings.
+
 ## Black at the start and end
 Each clip is checked as it's added. If it starts or ends on black (or on empty frames, for clips with a key), the app says how many frames and offers **Remove**, for one file or all of them. It sets the in and out points, so the source is never touched and **Keep them** puts it back. It also says if there is sound under the black, since that would be cut too. **Settings** can do it every time. XPression (XPVC) AVIs aren't checked.
 
