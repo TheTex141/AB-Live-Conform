@@ -142,6 +142,12 @@ function plan(info, raw) {
   if (e != null && e <= out.start) out.errors.push('The out point is before the in point.');
   out.dur = Math.max(0, (e != null ? Math.min(e, info.duration || e) : info.duration || 0) - out.start); out.end = e;
   out.outDur = out.video && out.video.speed ? out.dur / out.video.speed : out.dur;
+  // key work. "premult" and "edges" depend on what is in the pictures, so the engine looks first and then says do or don't (s.keyed).
+  const k = out.video && !out.video.copy && /keep|pair/.test(out.video.alpha) ? s.keyed || {} : null, one = k && 1 / out.video.rate.v;
+  out.key = { premult: !!k && (s.fill === 'force' || !!k.premult), stray: !!k && s.stray, head: k && k.head ? one : 0, tail: k && k.tail ? one : 0 };
+  out.outDur += out.key.head + out.key.tail;
+  if (out.video && !info.video.alpha && (s.fill !== 'asis' || s.edges)) notes.push('This source has no key, so there is nothing to premultiply.');
+  else if (out.video && s.fill !== 'asis' && out.video.alpha === 'none') notes.push('The key settings aren’t used with this output.');
   out.native = s.vcodec === 'xpvc' && !!out.video;
   return out;
 }
@@ -215,6 +221,12 @@ function videoFilters(info, p, part, caps) {          // part: 'key' renders the
   }
   // transparency that the target can't hold is composited over black (in RGB, before any colour conversion)
   if (aSrc && o.alpha === 'flat' && part !== 'key') { f.push(`format=${deep ? 'gbrap10le' : 'gbrap'}`, 'premultiply=inplace=1', `format=${deep ? 'gbrp10le' : 'gbrp'}`); const i = cols.findIndex(x => x.startsWith('in_color_matrix')); if (i >= 0) { f.splice(f.length - 3, 0, `scale=in_color_matrix=${inMat}`); cols.splice(i, 1); } }
+  // premultiply the fill by the key, and/or clear colour where the key is fully transparent. Done in deep RGB, with the key left alone.
+  if (aSrc && part !== 'key' && (p.key.premult || p.key.stray) && o.alpha !== 'flat') {
+    const i = cols.findIndex(x => x.startsWith('in_color_matrix')); if (i >= 0) { f.push(`scale=in_color_matrix=${inMat}`); cols.splice(i, 1); }
+    f.push('format=gbrap16le'); if (p.key.premult) f.push('premultiply=inplace=1');
+    else f.push("split=3[ks][kz][km];[kz]lutrgb=r=0:g=0:b=0:a=0[k0];[km]colorchannelmixer=rr=0:gg=0:bb=0:ra=1:ga=1:ba=1,lutrgb=r='if(gt(val,130),65535,0)':g='if(gt(val,130),65535,0)':b='if(gt(val,130),65535,0)':a='if(gt(val,130),65535,0)',colorchannelmixer=rr=2:gg=2:bb=2:aa=2[k1];[k0][ks][k1]maskedmerge");
+  }
   // already exactly what the encoder wants? Then don't push every pixel through the scaler for nothing
   const same = !resized && !rgbIn && !rgbOut && !part && v.pix === o.pix && !/^yuvj/.test(v.pix) && v.range !== 'pc' && inMat === outMat && !(caps && caps.hwdec) && !f.some(x => /^(format|scale|zscale)=/.test(x));
   if (!same) f.push(`scale=${w}:${h}:${flags}${cols.length ? ':' + cols.join(':') : ''}`);
@@ -235,6 +247,7 @@ function videoFilters(info, p, part, caps) {          // part: 'key' renders the
     f.push(`setfield=${o.field}`);
   } else f.push('setfield=prog');
   if (/^(p[24]10|ayuv64)le$/.test(outPix)) f.push(`format=${outPix}`);             // adding bars can change the layout
+  if (p.key.head || p.key.tail) f.push(`tpad=start=${p.key.head ? 1 : 0}:stop=${p.key.tail ? 1 : 0}:color=black@0`, `setfield=${o.interlaced ? o.field : 'prog'}`, `format=${outPix}`);      // an empty frame at either end
   if (s.vcodec === 'uncompressed' && s.container === 'avi' && /bgr/.test(s.vprofile)) f.push('vflip');      // these AVIs store the bottom line first (the header says so)
   if (o.pix === 'pal8') f.push('split[ga][gb];[ga]palettegen=stats_mode=diff[gp];[gb][gp]paletteuse=dither=sierra2_4a');
   return f.join(',');
@@ -357,6 +370,8 @@ function audioPre(p, t) {
     else if (t.ch > t.inCh) pre.push(`pan=${LAYOUT(t.ch)}|${Array.from({ length: t.ch }, (_, c) => c < t.inCh ? `c${c}=c${c}` : t.inCh === 1 && c === 1 ? 'c1=c0' : `c${c}=0*c0`).join('|')}`);
     else pre.push(`aformat=channel_layouts=${LAYOUT(t.ch)}`);
   }
+  if (p.key && p.key.head) pre.push(`adelay=${(p.key.head * 1000).toFixed(4)}:all=1`);      // stay in sync with added frames
+  if (p.key && p.key.tail) pre.push(`apad=pad_dur=${p.key.tail.toFixed(6)}`);
   return pre;
 }
 const LAYOUT = (n) => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1', 16: 'hexadecagonal' })[n] || `${n}c`;
@@ -396,6 +411,7 @@ function build(info, p, opts) {
   if (p.container.tc && o) {
     const tc = startTimecode(info, p); a.push('-write_tmcd', tc ? 1 : 0); if (p.container.mux === 'mxf') a.splice(-2, 2); if (tc) a.push('-timecode', tc);
   }
+  if (o && !o.copy && s.container === 'mov') a.push('-video_track_timescale', o.rate.d === 1 ? o.rate.n * 1000 : o.rate.n);       // 50000 and 1000 a frame, as Apple and Adobe count, not 12800
   if (/^(mov|mp4|ipod)$/.test(p.container.mux)) a.push('-movflags', s.container === 'mov' ? '+write_colr' : '+faststart+write_colr');
   if (p.container.mux === 'avi' || p.container.mux === 'wav') a.push('-fflags', '+bitexact'), p.container.mux === 'wav' && a.push('-rf64', 'auto', '-write_bext', 1);
   if (seq) a.push('-start_number', 0, '-f', 'image2', opts.out); else a.push('-f', opts.viaMov ? 'mov' : p.container.mux, opts.out);
@@ -407,9 +423,9 @@ function rewrapMxf(info, p, from, out) { const tc = startTimecode(info, p); retu
 function startTimecode(info, p) {
   const s = p.s, o = p.video; if (s.tc === 'none') return null;
   if (s.tc === 'custom') return shiftTimecode(String(s.tcStart).replace(';', ':'), o.rate.v, o.rate, 0) || '00:00:00:00';
-  if (!info.timecode) return s.container === 'mxf' ? shiftTimecode('00:00:00:00', o.rate.v, o.rate, 0) : null;
-  if (!p.start && o.rate.id === info.video.rate.id) return info.timecode;
-  return shiftTimecode(info.timecode, info.video.rate.v, o.rate, p.start);
+  if (!info.timecode) return s.container === 'mxf' || (s.container === 'mov' && s.vcodec === 'prores') ? shiftTimecode('00:00:00:00', o.rate.v, o.rate, 0) : null;
+  if (!p.start && !p.key.head && o.rate.id === info.video.rate.id) return info.timecode;
+  return shiftTimecode(info.timecode, info.video.rate.v, o.rate, p.start - p.key.head);       // the content keeps its own timecode
 }
 // XPression AVI: raw frames on stdout for the bridge; audio first, to a temp file
 function buildNativeVideo(info, p, opts) {

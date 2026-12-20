@@ -68,11 +68,12 @@ function expand(list) {                              // folders → their media;
 handle('files:expand', (l) => expand(l));
 handle('files:probe', async (f, rate) => { await ready; return engine.probe(f, rate); });
 handle('files:black', async (info) => { await ready; return engine.black(info); });
+handle('files:key', async (info, a, b) => { await ready; return engine.key(info, a, b); });
 handle('files:frame', async (info, t, w) => { await ready; const b = await engine.frame(info, t, w); return b ? new Uint8Array(b) : null; });
 handle('job:plan', (info, s) => {
   const p = Cmd.plan(info, s); const d = Cmd.describe(p); let cmd = '';
   try { if (!p.errors.length) cmd = p.native ? 'ffmpeg ' + Cmd.buildNativeVideo(info, p, { caps: engine.caps }).join(' ') + '  |  vfwbridge encode …' : 'ffmpeg ' + Cmd.build(info, p, { out: 'output.' + (p.container.ext || 'seq'), caps: engine.caps }).join(' '); } catch { /* preview only */ }
-  return { ...d, notes: [...new Set(p.notes)], errors: p.errors, outDur: p.outDur, rate: p.video && p.video.rate.id, interlaced: !!(p.video && p.video.interlaced && !p.video.psf), cmd, through: p.video && p.video.through, speed: p.video && p.video.speed };
+  return { ...d, notes: [...new Set(p.notes)], errors: p.errors, outDur: p.outDur, alpha: p.video && p.video.alpha, rate: p.video && p.video.rate.id, interlaced: !!(p.video && p.video.interlaced && !p.video.psf), cmd, through: p.video && p.video.through, speed: p.video && p.video.speed };
 });
 
 // ---------- output names

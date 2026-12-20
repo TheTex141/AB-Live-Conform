@@ -19,6 +19,14 @@ Select several files (Shift or Ctrl/Cmd click) to change them together. **Watch 
 ## Black at the start and end
 Each clip is checked as it's added. If it starts or ends on black (or on empty frames, for clips with a key), the app says how many frames and offers **Remove**, for one file or all of them. It sets the in and out points, so the source is never touched and **Keep them** puts it back. It also says if there is sound under the black, since that would be cut too. **Settings** can do it every time. XPression (XPVC) AVIs aren't checked.
 
+## Key tab
+For clips with transparency. It says whether the key is **straight** or **premultiplied**, and can:
+- **Premultiply** the fill, for an ATEM key with Pre Multiplied Key on. A clip that looks premultiplied already is never done twice, unless you choose Always.
+- **Add an empty frame** at the start and end when something is on them, so nothing shows while a HyperDeck is cued or holds. Sound and timecode stay in step with the picture.
+- **Remove stray colour** where the key is fully transparent.
+
+**Set up for HyperDeck to ATEM**, or the preset of the same name, does it in one click and works with Export all. Dark graphics and bright glows can fool the check, so look at the result on the ATEM.
+
 ## XPression Clip Store says 50i for a 50p clip
 Clips reach the Clip Store through XPression's INcoder, which has its own **Default Frame Rate** for each watched folder (INcoder Manager, Configuration, Sources). Set it to match your clips. **Settings, Tag file names** adds the INcoder's own `{PG}`, `{UFF}` or `{LFF}` tag to each file name so it is told which it is.
 

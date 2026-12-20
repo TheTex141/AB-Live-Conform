@@ -34,7 +34,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: node scripts/fetch-ffmpeg.js win32-x64
       - name: Real transcodes with the bundled FFmpeg
-        run: node test/matrix.js smoke && node test/levels.js && node test/picture.js && node test/black.js && node test/mac.js
+        run: node test/matrix.js smoke && node test/levels.js && node test/picture.js && node test/black.js && node test/key.js && node test/mac.js
         timeout-minutes: 20
 
       - name: Build macOS (unsigned)

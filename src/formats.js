@@ -110,7 +110,7 @@
     rateMode: 'quality', crf: 18, kbps: 20000, speed: 'medium',
     fps: 'same', fpsMethod: 'repeat', scan: 'same', srcScan: 'auto',
     size: 'same', w: 1920, h: 1080, fit: 'pad', deint: 'bwdif',
-    alpha: 'auto', color: 'keep',
+    alpha: 'auto', fill: 'asis', edges: false, stray: false, color: 'keep',
     acodec: 'pcm24', akbps: 0, arate: 48000, channels: 'same', tracks: 'all', split: 'same',
     small: false, loudness: 'off', loudT: -18, maxPeak: '', gain: 0, inT: '', outT: '', tc: 'source', tcStart: '10:00:00:00'
   };
@@ -128,6 +128,7 @@
     P('hd-422', 'Blackmagic', 'HyperDeck ProRes 422', 'QuickTime, PCM 24-bit', { container: 'mov', vcodec: 'prores', vprofile: '422' }),
     P('hd-lt', 'Blackmagic', 'HyperDeck ProRes LT', 'QuickTime, PCM 24-bit', { container: 'mov', vcodec: 'prores', vprofile: 'lt' }),
     P('hd-4444', 'Blackmagic', 'HyperDeck ProRes 4444', 'Fill + key out on decks that play 4444', { container: 'mov', vcodec: 'prores', vprofile: '4444' }),
+    P('hd-atem', 'Blackmagic', 'HyperDeck to ATEM key', 'ProRes 4444 for an ATEM key with Pre Multiplied Key on. Empty first and last frames', { container: 'mov', vcodec: 'prores', vprofile: '4444', scan: 'progressive', fill: 'premult', edges: true }),
     P('hd-fk', 'Blackmagic', 'Fill + key file pair', 'Two ProRes HQ files for a pair of decks', { container: 'mov', vcodec: 'prores', vprofile: 'hq', alpha: 'pair' }),
     P('hd-dnx', 'Blackmagic', 'HyperDeck DNxHD MOV', 'DNxHD 220x-class, QuickTime', { container: 'mov', vcodec: 'dnx', vprofile: 'hqx' }),
     P('hd-mxf', 'Blackmagic', 'HyperDeck DNxHD MXF', 'DNxHD 220x-class, MXF', { container: 'mxf', vcodec: 'dnx', vprofile: 'hqx' }),

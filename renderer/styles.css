@@ -129,6 +129,7 @@ select{cursor:pointer}select:hover,input:hover{border-color:var(--line3)}
 .pi:hover{background:var(--panel)}.pi.on{background:var(--panel2);border-color:var(--red)}.pi.on b{color:#fff}.pi.off{opacity:.45}
 .prow{position:relative}.prow .x{position:absolute;right:6px;top:8px;border:0;background:none;color:var(--dim);cursor:pointer;font-size:15px}.prow .x:hover{color:#fff}
 
+.ks{font-weight:600;color:var(--text);padding:7px 0}.keyset{display:flex;gap:12px;align-items:center;margin:6px 0 4px}.keyset .btn{flex:none}.keyset span,.pane p.hp{font-size:13px;color:var(--muted)}.pane p.hp{margin:0 0 10px 26px}
 /* footer */
 .foot{display:grid;grid-template-columns:minmax(0,1.3fr) 220px minmax(0,1fr) auto;gap:16px;align-items:end;padding:12px 20px 14px;border-top:1px solid var(--line);background:rgba(6,8,12,.9)}
 .foot label{display:grid;gap:4px;font-size:12.5px;color:var(--muted)}

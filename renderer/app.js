@@ -37,14 +37,14 @@ async function addPaths(paths, extra) {
       if (S.o.autoBlack && j.info.video) { j.state = 'reading'; await findBlack(j); j.state = 'ready'; }
       await replan(j); queueSoon(); if (j.id === S.lead) renderJob();
       if (j.info.video) { const b = await window.tx.frame(j.info, Math.min(j.info.duration * 0.25, 20), 200); if (b.ok) { j.thumb = URL.createObjectURL(new Blob([b.ok], { type: 'image/png' })); queueSoon(); } }
-      if (!S.o.autoBlack && j.info.video) blackQueue.push(j), nextBlack();
+      if (j.info.video) { if (S.o.autoBlack) j.blackChecked = true; blackQueue.push(j); nextBlack(); }
     } catch (e) { j.state = 'unreadable'; j.error = e.message; queueSoon(); if (j.id === S.lead) renderJob(); }
   });
   renderFoot(); return fresh;
 }
 // a few at a time: a folder of 200 clips shouldn't start 200 programs at once
 async function pool(list, n, fn) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); })); }
-const blackQueue = []; let blackBusy = 0; async function nextBlack() { if (blackBusy >= 2) return; const j = blackQueue.shift(); if (!j) return; blackBusy++; try { if (S.jobs.includes(j)) await findBlack(j); } finally { blackBusy--; nextBlack(); } }
+const blackQueue = []; let blackBusy = 0; async function nextBlack() { if (blackBusy >= 2) return; const j = blackQueue.shift(); if (!j) return; blackBusy++; try { if (S.jobs.includes(j)) { if (!j.blackChecked) await findBlack(j); await findKey(j); } } finally { blackBusy--; nextBlack(); } }
 let queued = 0; const queueSoon = () => { if (!queued) queued = setTimeout(() => { queued = 0; renderQueue(); renderFoot(); blackUI(); }, 60); };
 // ---- black frames at the start and end: found as files are added, removed only when asked (or always, if set in Settings)
 const frames = (n, r) => `${n} ${n === 1 ? 'frame' : 'frames'} (${(n / r).toFixed(n / r < 1 ? 2 : 1)}s)`;
@@ -60,6 +60,7 @@ async function cutBlack(list) {
   renderAll();
 }
 async function uncut(j) { Object.assign(j.s, j.cut); j.cut = null; await replan(j); renderAll(); }
+async function findKey(j) { if (!j.info.video || !j.info.video.alpha || j.info.video.undecodable) return; const [a, z] = inOut(j), at = `${a}-${z}`; if (j.keyAt === at) return; j.keyAt = at; try { const r = await call(window.tx.key, j.info, a, isFinite(z) ? z : null); if (j.keyAt === at) j.key = r; } catch { j.key = { state: 'unknown' }; } if (j.id === S.lead && S.tab === 'key') renderPane(); }
 async function findBlack(j) { try { const b = await call(window.tx.black, j.info); j.blackChecked = true; if (!S.jobs.includes(j)) return; j.black = b; if (!b) return; if (S.o.autoBlack && !b.all && j.state !== 'running') await cutBlack([j]); else { queueSoon(); if (j.id === S.lead) renderJob(true); } } catch { /* only a hint */ } }
 async function replan(j) { if (!j.info) return; const k = (j.planNo = (j.planNo || 0) + 1); try { const p = await call(window.tx.plan, j.info, eff(j.s)); if (k === j.planNo) j.plan = p; } catch (e) { if (k === j.planNo) j.plan = { errors: [e.message], notes: [], format: '?', codec: '', container: '', audio: '' }; } }
 function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs = S.jobs.filter(x => x !== j); S.sel.delete(j.id); if (S.lead === j.id) { S.lead = (selected()[0] || S.jobs[0] || {}).id || null; if (S.lead) S.sel.add(S.lead); } renderAll(); }
@@ -67,7 +68,7 @@ function remove(j) { if (j.state === 'running') window.tx.cancel(j.id); S.jobs =
 // change a setting on every selected job
 async function change(patch, keepPreset) {
   for (const j of selected()) { if (j.state === 'running') continue; j.s = F.normalise({ ...j.s, ...(typeof patch === 'function' ? patch(j) : patch) }); if (!keepPreset) j.s.preset = null; if (j.state !== 'unreadable' && j.info) { j.state = 'ready'; j.error = null; j.result = null; } }
-  renderJob(true); renderPresets(); await Promise.all(selected().map(replan)); renderJob(true); renderQueue(); renderFoot();
+  renderJob(true); renderPresets(); await Promise.all(selected().map(replan)); if (selected().some(j => j.keyAt)) selected().forEach(j => { if (j.keyAt) findKey(j); }); renderJob(true); renderQueue(); renderFoot();
 }
 function applyPreset(id) {
   const s = presetSettings(id); S.o.lastPreset = id; persist();
@@ -199,11 +200,26 @@ function renderPane() {
       if (s.size === 'custom') k.push(row('Width × height', el('div', { class: 'two' }, num('w', s.w, { min: 16, max: 16384, step: 2, 'aria-label': 'Width' }), '×', num('h', s.h, { min: 16, max: 16384, step: 2, 'aria-label': 'Height' }))));
       k.push(row('If shapes differ', seg('fit', [opt('pad', 'Add bars'), opt('crop', 'Fill and crop'), opt('stretch', 'Stretch')], s.fit)));
       k.push(el('div', { class: 'sep' }));
-      k.push(row('Key', sel('alpha', [opt('auto', 'Keep it if the format can'), opt('pair', 'Make separate fill and key files'), opt('flat', 'Remove it, over black')], s.alpha), v.alpha ? 'This source has a key.' : 'This source has no key.'));
       k.push(row('Colour', sel('color', [opt('keep', 'Keep SDR or HDR as it is'), opt('sdr', 'Convert HDR to SDR (Rec. 709)')], s.color), v.hdr ? 'This source is HDR.' : null));
       k.push(el('div', { class: 'sep' }));
       k.push(row('Source scan', sel('srcScan', [opt('auto', `Detected: ${v.interlaced ? 'interlaced ' + v.field.toUpperCase() : 'progressive'}`), opt('progressive', 'Treat as progressive'), opt('tff', 'Treat as interlaced TFF'), opt('bff', 'Treat as interlaced BFF')], s.srcScan), 'Override this if the file is labelled wrongly.'));
       k.push(row('Deinterlacer', sel('deint', [opt('bwdif', 'High quality (BWDIF)'), opt('yadif', 'Standard (Yadif)')], s.deint)));
+    }
+  } else if (S.tab === 'key') {
+    const o = j.plan && j.plan.alpha, K = { straight: ['Straight key', 'Colours are at full strength. An ATEM key with Pre Multiplied Key on would show bright edges, so it needs premultiplying.'], premult: ['Already premultiplied', 'Colours are already darkened by the key, or are dark to begin with. Ready for an ATEM key with Pre Multiplied Key on.'], hard: ['Hard-edged key', 'No soft edges, so straight or premultiplied makes no difference.'], solid: ['Solid key', 'Nothing in this clip is transparent.'], unknown: ['Couldn’t be checked', ''] }[(j.key || {}).state];
+    if (!v || c.audio) k.push(el('p', {}, 'There are no key settings for this output.'));
+    else if (!v.alpha) k.push(el('p', {}, 'This source has no key (no transparency), so there is nothing to set here.'));
+    else {
+      k.push(row('This clip', el('div', { class: 'ks' }, K ? K[0] : v.undecodable ? 'XPression AVI, not checked' : 'Checking…'), K && K[1]));
+      k.push(el('div', { class: 'keyset' }, el('button', { class: 'btn sm', onclick: () => applyPreset('hd-atem') }, 'Set up for HyperDeck to ATEM'), el('span', {}, 'ProRes 4444, premultiplied, empty first and last frames.')), el('div', { class: 'sep' }));
+      k.push(row('Key', sel('alpha', [opt('auto', 'Keep it if the format can'), opt('pair', 'Make separate fill and key files'), opt('flat', 'Remove it, over black')], s.alpha), ['copy', 'none'].includes(s.vcodec) ? 'Copying the video leaves the key as it is.' : o === 'flat' && s.alpha !== 'flat' ? `${vc.name} can’t hold a key. Choose ProRes 4444 or another fill + key format.` : null));
+      if (!['copy', 'none'].includes(s.vcodec) && o !== 'flat') {
+        k.push(row('Fill', sel('fill', [opt('asis', 'Leave as it is'), opt('premult', 'Premultiply, unless it already is'), opt('force', 'Always premultiply')], s.fill), s.fill === 'asis' ? null : s.fill === 'force' && j.key && j.key.state === 'premult' ? 'This clip looks premultiplied already. Doing it twice darkens soft edges.' : s.fill === 'premult' && j.key && j.key.state === 'premult' ? 'This clip already is, so its fill will be left alone.' : 'The key itself doesn’t change. In the ATEM, turn Pre Multiplied Key on.'));
+        const chk = (key, label) => { const b = el('input', { type: 'checkbox', checked: !!s[key], 'data-k': key, onchange: () => change({ [key]: b.checked }) }); return el('label', { class: 'chk' }, b, label); };
+        const ends = j.key && [j.key.head && 'first', j.key.tail && 'last'].filter(Boolean);
+        k.push(chk('edges', 'Add an empty frame at the start and end if they aren’t empty'), el('p', { class: 'hp' }, !ends ? 'Stops graphics showing when a HyperDeck is cued or holds its last frame.' : ends.length ? `There is something on the ${ends.join(' and ')} frame${ends.length > 1 ? 's' : ''}, which would show when a HyperDeck is cued or holds.` : 'The first and last frames are already empty.'));
+        k.push(chk('stray', 'Remove stray colour where the key is fully transparent'), el('p', { class: 'hp' }, j.key && j.key.stray && !(s.fill !== 'asis' && j.key.state !== 'premult') ? 'This clip has some.' : 'Premultiplying does this anyway.'));
+      }
     }
   } else if (S.tab === 'audio') {
     if (!i.audio.length) k.push(el('p', {}, 'This file has no audio.'));

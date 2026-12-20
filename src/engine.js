@@ -146,13 +146,43 @@ class Engine {
     }
     return r;
   }
+  // What kind of key is this, and is there anything on the first or last frame? start/end in seconds, as they will be exported.
+  // straight: colours not darkened by the key. premult: already darkened. hard: no soft edges, so it makes no difference. solid: nothing is transparent.
+  async key(info, start = 0, end = null) {
+    const v = info.video; if (!v || !v.alpha || v.undecodable || !this.bin) return null;
+    const fps = v.rate.v, total = Math.max(1, Math.round(info.duration * fps)), a0 = Math.round((start || 0) * fps), a1 = Math.min(total, end == null ? total : Math.round(end * fps)), n = Math.max(1, a1 - a0);
+    const W = v.w, H = v.h, SZ = W * H, mat = v.h >= 720 ? 'bt709' : 'smpte170m';
+    const grab = (from, count, vf, pix, bytes) => new Promise((res) => {
+      const a = Cmd.BASE.slice(); if (info.sequence) a.push('-framerate', Cmd.fr(v.rate), '-start_number', String(info.sequence.start)); if (v.codec === 'vp9') a.push('-c:v', 'libvpx-vp9');
+      if (from > 0) a.push('-ss', ((from - 0.25) / fps).toFixed(6)); a.push('-i', info.path, '-map', '0:v:0', '-vf', vf, '-frames:v', String(count), '-f', 'rawvideo', '-pix_fmt', pix, '-');
+      const c = spawn(this.bin.ffmpeg, a, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }), out = []; let buf = [], len = 0;
+      c.stdout.on('data', (d) => { while (d.length) { const t = Math.min(bytes - len, d.length); buf.push(d.subarray(0, t)); len += t; d = d.subarray(t); if (len === bytes) { out.push(Buffer.concat(buf)); if (out.length > 1) out.shift(); buf = []; len = 0; } } });
+      c.on('error', () => res(null)); c.on('close', () => res(out[out.length - 1] || null));          // the last whole frame read
+    });
+    const empty = (b) => { if (!b) return true; let k = 0; for (let i = 0; i < b.length; i++) if (b[i] > 3 && ++k > 2) return false; return true; };
+    const alphaOf = (from, count) => grab(from, count, 'alphaextract,format=gray', 'gray', SZ);
+    const tailN = Math.min(n, Math.ceil(fps)), [first, last] = await Promise.all([alphaOf(a0, 1), alphaOf(a1 - tailN, tailN)]);
+    const r = { head: !empty(first), tail: !empty(last) };
+    let semi = 0, over = 0, clear = 0, dirty = 0, seen = 0, solid = true; const at = [...new Set(Array.from({ length: 9 }, (_, i) => a0 + Math.floor((i + 0.5) * n / 9)))];
+    const look = (b) => {
+      if (!b) return; seen++;
+      for (let i = 0; i < b.length; i += 8) {
+        const al = b.readUInt16LE(i + 6); if (al < 65000) solid = false; if (al > 62000) continue;
+        const m = Math.max(b.readUInt16LE(i), b.readUInt16LE(i + 2), b.readUInt16LE(i + 4));
+        if (al < 130) { clear++; if (m > 2600) dirty++; } else if (al > 3300) { semi++; if (m > al + 3900) over++; }
+      }
+    };
+    for (let i = 0; i < at.length; i += 3) (await Promise.all(at.slice(i, i + 3).map(f => grab(f, 1, /^yuv/.test(v.pix) ? `scale=in_color_matrix=${mat}:flags=neighbor` : 'null', 'rgba64le', SZ * 8)))).forEach(look);
+    r.stray = dirty > 50; r.state = !seen ? 'unknown' : solid ? 'solid' : semi < 60 ? 'hard' : over > semi * 0.06 ? 'straight' : 'premult';
+    return r;
+  }
   bridgePath(p) { return this.wrap ? 'Z:' + p.replace(/\//g, '\\') : p; }
 
   // ---------------------------------------------------------------- running a job
   // returns { promise, cancel }. onProgress({ pct, fps, speed, stage, eta })
   start(info, settings, outBase, onProgress) {
     const job = { procs: new Set(), cancelled: false, log: [] }, tmp = [], made = [];
-    const self = this, p = Cmd.plan(info, settings);
+    const self = this; let p = Cmd.plan(info, settings);
     const t0 = Date.now();
     const report = (stage, frac, x = {}) => { const el = (Date.now() - t0) / 1000; onProgress && onProgress({ stage, pct: Math.max(0, Math.min(1, frac)) * 100, eta: frac > 0.01 ? el * (1 - frac) / frac : null, ...x }); };
     const proc = (bin, args, stdio) => { job.log.push([path.basename(bin), ...args].map(a => /[\s;'"\[\]|&()]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : a).join(' ')); const c = spawn(bin, args, { stdio, windowsHide: true }); job.procs.add(c); c.on('close', () => job.procs.delete(c)); return c; };
@@ -168,6 +198,11 @@ class Engine {
     const exec = async () => {
       if (p.errors.length) throw new Error(p.errors[0]);
       const pipeIn = info.video && info.video.undecodable && p.video && !p.video.copy;
+      if (p.video && /keep|pair/.test(p.video.alpha) && (p.s.fill === 'premult' || p.s.edges)) {        // look at the pictures before deciding: never premultiply twice, never add a frame that isn't needed
+        report('Checking the key', 0); const k = await self.key(info, p.start, p.end); if (job.cancelled) throw new Error('Cancelled');
+        const keyed = { premult: p.s.fill === 'premult' && (!k || k.state !== 'premult'), head: !!(k && p.s.edges && k.head), tail: !!(k && p.s.edges && k.tail) };
+        p = Cmd.plan(info, { ...settings, keyed, ...(keyed.head && p.copyAudio ? { acodec: F.C[p.s.container].a.find(x => x !== 'copy' && x !== 'none') } : {}) });
+      }
       // 1. loudness is measured first, then corrected in one clean gain move
       let measured = null; const levels = [];
       const wantLoud = (p.s.loudness !== 'off' || Cmd.ceiling(p.s) != null) && p.audio.length && !p.copyAudio;
@@ -215,6 +250,7 @@ class Engine {
           const go = async () => { await runFF(Cmd.build(info, p, { out: via || work, viaMov: !!via, part, measured, caps, pipeIn }), pipeIn, (f, x) => report(stage, span(f), x)); if (via) await done(proc(self.bin.ffmpeg, Cmd.rewrapMxf(info, p, via, work), ['ignore', 'ignore', 'pipe']), 'ffmpeg'); };
           try { await go(); } catch (e) { if (!caps.hwdec || job.cancelled) throw e; caps = { ...caps, hwdec: false }; await go(); }
           if (p.s.vcodec === 'prores' && p.s.container === 'mov' && p.video.alpha === 'keep') fixAlphaDepth(work);
+          if (p.s.vcodec === 'prores' && p.s.container === 'mov') finishProres(work, p.video.rate.id);
         }
         fs.renameSync(work, out); made.push(out);
       }
@@ -245,6 +281,29 @@ function friendly(e) {
   return l[0] || 'FFmpeg stopped without an explanation.';
 }
 // Some FFmpeg versions label ProRes 4444 with a key as 24-bit, and players then ignore the key. Set it to 32-bit.
+// Finish a ProRes MOV the way Apple's and Adobe's encoders do. FFmpeg leaves the frame rate inside every frame as "unknown" and names itself
+// as the maker, and some playout software goes by those rather than by the file's own timing. Only labels change, never pictures.
+const RATE_CODE = { 23.976: 1, 24: 2, 25: 3, 29.97: 4, 30: 5, 50: 6, 59.94: 7, 60: 8, 100: 9, 119.88: 10, 120: 11 };
+const PRORES = { apco: 'Apple ProRes 422 Proxy', apcs: 'Apple ProRes 422 LT', apcn: 'Apple ProRes 422', apch: 'Apple ProRes 422 HQ', ap4h: 'Apple ProRes 4444', ap4x: 'Apple ProRes 4444 XQ' };
+function finishProres(file, rateId) {
+  const fd = fs.openSync(file, 'r+');
+  try {
+    const size = fs.fstatSync(fd).size, rd = (at, n) => { const b = Buffer.alloc(n); fs.readSync(fd, b, 0, n, at); return b; };
+    let moovAt = -1, moov = null; for (let a = 0; a + 8 <= size;) { const h = rd(a, 16); let n = h.readUInt32BE(0); if (n === 1) n = Number(h.readBigUInt64BE(8)); if (n === 0) n = size - a; if (n < 8) break; if (h.toString('latin1', 4, 8) === 'moov') { moovAt = a; moov = rd(a, n); break; } a += n; }
+    if (!moov) return;
+    const kids = (from, to) => { const out = {}; for (let a = from; a + 8 <= to;) { const n = moov.readUInt32BE(a); if (n < 8) break; (out[moov.toString('latin1', a + 4, a + 8)] ||= []).push([a + 8, a + n]); a += n; } return out; };
+    for (const [ta, tb] of kids(8, moov.length).trak || []) {
+      const md = (kids(ta, tb).mdia || [])[0], mi = md && (kids(...md).minf || [])[0], st = mi && (kids(...mi).stbl || [])[0]; if (!st) continue; const t = kids(...st), e = t.stsd[0][0] + 8, name = PRORES[moov.toString('latin1', e + 4, e + 8)]; if (!name) continue;
+      const label = Buffer.alloc(32); label[0] = name.length; label.write(name, 1, 'latin1'); fs.writeSync(fd, Buffer.from('appl'), 0, 4, moovAt + e + 20); fs.writeSync(fd, label, 0, 32, moovAt + e + 50);
+      const code = RATE_CODE[rateId]; if (!code) continue;
+      const u = (a) => moov.readUInt32BE(a), sz = t.stsz[0][0], fixed = u(sz + 4), count = u(sz + 8), sc = t.stsc[0][0], runs = u(sc + 4), big = !!t.co64, co = (t.co64 || t.stco)[0][0], chunks = u(co + 4);
+      let f = 0, run = 0; for (let c = 0; c < chunks && f < count; c++) {
+        while (run + 1 < runs && u(sc + 8 + (run + 1) * 12) <= c + 1) run++; let at = big ? Number(moov.readBigUInt64BE(co + 8 + c * 8)) : u(co + 8 + c * 4);
+        for (let k = u(sc + 8 + run * 12 + 4); k > 0 && f < count; k--, f++) { const h = rd(at, 22); if (h.toString('latin1', 4, 8) === 'icpf' && !(h[21] & 15)) fs.writeSync(fd, Buffer.from([h[21] | code]), 0, 1, at + 21); at += fixed || u(sz + 12 + f * 4); }
+      }
+    }
+  } finally { fs.closeSync(fd); }
+}
 function fixAlphaDepth(file) {
   const fd = fs.openSync(file, 'r+');
   try {
