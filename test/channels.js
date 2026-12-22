@@ -4,7 +4,7 @@ const fs = require('fs'), os = require('os'), path = require('path'), { execFile
 const F = require('../src/formats'), { Engine } = require('../src/engine');
 (async () => {
   const E = new Engine(); await E.init(); const T = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-')), src = path.join(T, 'ten.mov'); let bad = 0;
-  execFileSync(E.bin.ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=4', '-f', 'lavfi', '-i', 'sine=440:r=48000:d=4', '-filter_complex', '[1:a]pan=10c|c0=0.3*c0|c1=0.3*c0|c2=c0|c3=c0|c4=c0|c5=c0|c6=0*c0|c7=0*c0|c8=0*c0|c9=0*c0[a]', '-map', '0:v', '-map', '[a]', '-c:v', 'prores_ks', '-c:a', 'pcm_s16le', src]);
+  execFileSync(E.bin.ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=4', '-f', 'lavfi', '-i', 'sine=440:r=48000:d=4', '-filter_complex', '[1:a]pan=10 channels|c0=0.3*c0|c1=0.3*c0|c2=c0|c3=c0|c4=c0|c5=c0|c6=0*c0|c7=0*c0|c8=0*c0|c9=0*c0[a]', '-map', '0:v', '-map', '[a]', '-c:v', 'prores_ks', '-c:a', 'pcm_s16le', src]);
   const i = await E.probe(src); console.log('layout seen:', JSON.stringify(i.audio[0].layout), 'channels', i.audio[0].channels);
   for (const [n, x] of [['MOV, 10 channels', { ...F.preset('hd-hq'), loudness: '-23' }], ['MOV, with a peak limit', { ...F.preset('hd-hq'), loudness: '-23', maxPeak: '-6' }], ['WAV', { ...F.preset('wav24'), loudness: '-23' }], ['no level change', F.preset('hd-hq')]]) {
     let e = '';

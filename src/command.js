@@ -379,7 +379,7 @@ function audioPre(p, t) {
   if (p.key && p.key.tail) pre.push(`apad=pad_dur=${p.key.tail.toFixed(6)}`);
   return pre;
 }
-const LAYOUT = (n) => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1', 16: 'hexadecagonal' })[n] || `${n}c`;
+const LAYOUT = (n) => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1', 16: 'hexadecagonal' })[n] || `${n} channels`;
 
 // ---------------------------------------------------------------- whole command lines
 function inputArgs(info, p, opts = {}) {
