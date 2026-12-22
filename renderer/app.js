@@ -289,10 +289,18 @@ function exportAllBox() {
   const where = el('select', { onchange: async () => { if (where.value === '+') await chooseDest(); else setDest(where.value); fill(); } });
   const fill = () => { const cur = S.o.destMode === 'dir' ? S.o.dest : ''; where.replaceChildren(...[['', 'Same folder as each source file'], ...[...new Set([cur, ...(S.o.destRecent || [])])].filter(Boolean).map(d => [d, d]), ['+', 'Choose a folder…']].map(([v, t]) => el('option', { value: v, selected: v === cur }, t))); };
   const blk = el('input', { type: 'checkbox', checked: S.o.autoBlack }), old = el('input', { type: 'checkbox', checked: true }), sum = el('div', { class: 'allsum', role: 'status' });
+  // resolution for every file: from the settings chosen above, or one picked here
+  const res = el('select', {}, el('option', { value: 'keep' }, 'From the settings above'), F.SIZES.map(z => el('option', { value: z.id }, z.name))), cw = el('input', { type: 'number', min: 16, max: 16384, step: 2, value: 1920, 'aria-label': 'Width' }), ch = el('input', { type: 'number', min: 16, max: 16384, step: 2, value: 1080, 'aria-label': 'Height' });
+  const fit = el('select', {}, el('option', { value: 'pad' }, 'Add bars'), el('option', { value: 'crop' }, 'Fill and crop'), el('option', { value: 'stretch' }, 'Stretch')), custom = el('div', { class: 'two', hidden: true }, cw, '×', ch), fitRow = row('If shapes differ', fit); fitRow.hidden = true;
+  if (S.o.allRes) { res.value = S.o.allRes.size; cw.value = S.o.allRes.w; ch.value = S.o.allRes.h; fit.value = S.o.allRes.fit; }
+  const resShow = () => { custom.hidden = res.value !== 'custom'; fitRow.hidden = res.value === 'keep' || res.value === 'same'; };
   const nDone = S.jobs.filter(j => j.state === 'done').length; let no = 0, list = [];
   const work = async () => {                         // what each file would become, before anything is changed
-    const k = ++no, go = $('mbox').querySelector('[data-go]'); if (go) go.disabled = true;
-    const { inT, outT, srcScan, ...base } = pick.value === CUR ? lead.s : presetSettings(pick.value), out = [], skip = [];
+    const k = ++no; $('mbox').querySelectorAll('[data-go]').forEach(b => { b.disabled = true; });
+    const { inT, outT, srcScan, ...chosen } = pick.value === CUR ? lead.s : presetSettings(pick.value), out = [], skip = [];
+    const w = Math.round(+cw.value / 2) * 2, h = Math.round(+ch.value / 2) * 2;
+    if (res.value === 'custom' && !(w >= 16 && h >= 16 && w <= 16384 && h <= 16384)) { sum.replaceChildren(el('p', { class: 'bad' }, 'Enter a width and height between 16 and 16384.')); return; }
+    const base = res.value === 'keep' ? chosen : { ...chosen, size: res.value, fit: fit.value, ...(res.value === 'custom' ? { w, h } : {}) };
     await pool(S.jobs.filter(j => old.checked || j.state !== 'done'), 6, async (j) => {
       if (!j.info) return skip.push([j, j.state === 'reading' ? 'Still loading' : j.error || 'Can’t be read']);
       const sound = !j.info.video && !F.C[base.container].audio, from = sound ? (F.C[j.s.container].audio ? j.s : presetSettings('wav24')) : base;       // a sound-only file can't become a video
@@ -302,16 +310,21 @@ function exportAllBox() {
     if (k !== no) return; list = out;
     const kinds = new Map(); for (const x of out) { const t = [x.plan.format, x.plan.codec, x.plan.container].filter(Boolean).join(' '); kinds.set(t, (kinds.get(t) || 0) + 1); }
     sum.replaceChildren(...[...kinds].map(([t, n]) => el('p', {}, el('b', {}, `${n} ${n === 1 ? 'file' : 'files'}`), ` to ${t}`)), ...skip.map(([j, why]) => el('p', { class: 'bad' }, `Skipped: ${j.name}. ${why}`)));
-    const b = $('mbox').querySelector('[data-go]'); if (b) { b.disabled = !out.length; b.textContent = out.length ? `Export ${out.length} ${out.length === 1 ? 'file' : 'files'}` : 'Nothing to export'; }
+    const b = $('mbox').querySelector('[data-go="1"]'); if (b) { b.disabled = !out.length; b.textContent = out.length ? `Export ${out.length} ${out.length === 1 ? 'file' : 'files'}` : 'Nothing to export'; }
+    const c = $('mbox').querySelector('[data-go="copy"]'); if (c) { c.disabled = !out.length; c.textContent = out.length ? `Copy to ${out.length} ${out.length === 1 ? 'file' : 'files'}` : 'Copy to files'; }
+  };
+  const keep = () => { if (pick.value !== CUR) S.o.lastPreset = pick.value; S.o.allRes = { size: res.value, w: +cw.value, h: +ch.value, fit: fit.value }; persist(); };
+  const copy = async () => {                         // every file takes these settings, ready to check or change one by one, then Start
+    if (S.running || !list.length) return false; keep(); for (const { j, s, plan } of list) Object.assign(j, { s, plan, state: j.state === 'done' ? 'done' : 'ready', cut: null }); renderAll(); window.tx.busy(null, `Settings copied to ${list.length} ${list.length === 1 ? 'file' : 'files'}`);
   };
   const run = async () => {
-    if (S.running || !list.length) return; const l = list; if (pick.value !== CUR) { S.o.lastPreset = pick.value; persist(); }
+    if (S.running || !list.length) return; const l = list; keep();
     for (const { j, s, plan } of l) Object.assign(j, { s, plan, state: 'ready', result: null, error: null, cut: null });
     if (blk.checked) { await pool(l.filter(x => x.j.info.video && !x.j.blackChecked), 3, ({ j }) => findBlack(j)); await cutBlack(l.map(x => x.j).filter(hasBlack)); }
     const ids = l.map(x => x.j).filter(j => S.jobs.includes(j) && runnable(j)); if (!ids.length) return renderAll(); ids.forEach(j => { j.state = 'waiting'; }); S.running = true; S.batch = ids.map(j => j.id); pump();
   };
-  fill(); pick.onchange = old.onchange = work;
-  modal('Export all', el('div', {}, row('Settings', pick, 'Used for every file. Files keep their own in and out points.'), row('Export to', where), el('label', { class: 'chk' }, blk, 'Remove black frames at the start and end'), nDone ? el('label', { class: 'chk' }, old, `Include ${nDone} ${nDone === 1 ? 'file' : 'files'} already exported`) : null, sum), [['Export', run]]);
+  fill(); resShow(); pick.onchange = old.onchange = fit.onchange = work; res.onchange = () => { resShow(); work(); }; cw.onchange = ch.onchange = work;
+  modal('Export all', el('div', {}, row('Settings', pick, 'Used for every file. Files keep their own in and out points.'), row('Resolution', res, 'Every file is made this size.'), custom, fitRow, row('Export to', where), el('label', { class: 'chk' }, blk, 'Remove black frames at the start and end'), nDone ? el('label', { class: 'chk' }, old, `Include ${nDone} ${nDone === 1 ? 'file' : 'files'} already exported`) : null, sum), [['Copy to files', copy], ['Export', run]]);
   work();
 }
 function pump() {
@@ -346,7 +359,7 @@ async function chooseDest() { const d = await call(window.tx.folder, 'Choose whe
 function renderAll(light) { blackUI(); renderQueue(); renderJob(light); renderPresets(); renderFoot(); }
 
 // ------------------------------------------------------------------ dialogs
-function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: t === 'Turn off' ? 'btn' : 'btn red', 'data-go': t === 'Turn off' ? null : 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
+function modal(title, body, acts) { const m = $('modal'), close = () => { m.hidden = true; }; $('mbox').replaceChildren(el('h2', {}, title), typeof body === 'string' ? el('p', {}, body) : body, el('div', { class: 'mbtns' }, el('button', { class: 'btn', onclick: close }, acts ? 'Cancel' : 'Close'), ...(acts || []).map(([t, fn]) => el('button', { class: t === 'Turn off' || /^Copy/.test(t) ? 'btn' : 'btn red', 'data-go': t === 'Turn off' ? null : /^Copy/.test(t) ? 'copy' : 1, onclick: async () => { if (await fn() !== false) close(); } }, t)))); m.hidden = false; m.onclick = (e) => { if (e.target === m) close(); }; }
 function settingsBox() {
   const en = S.engine || {}, st = el('p', {});
   const over = el('input', { type: 'checkbox', checked: S.o.overwrite, onchange: () => { S.o.overwrite = over.checked; persist(); } });
