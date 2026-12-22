@@ -128,9 +128,10 @@ function plan(info, raw) {
     for (const t of use) {
       let ch = s.channels === 'same' ? t.channels : +s.channels;
       if (ac.max && ch > ac.max) { notes.push(`${ac.name} carries up to ${ac.max} channels.`); ch = ac.max; }
-      out.audio.push({ src: t.n, inCh: t.channels, ch, rate: ac.rate || +s.arate || t.rate || 48000 });
+      out.audio.push({ src: t.n, inCh: t.channels, layout: t.layout || '', ch, rate: ac.rate || +s.arate || t.rate || 48000 });
     }
   }
+  if (!out.copyAudio && (s.loudness !== 'off' || ceiling(s) != null)) for (const t of out.audio) if (byPair(t)) { notes.push(`The sound has ${t.inCh} channels with no surround layout, so its level is measured on channels 1 and 2 (normally the main mix) and the same change is made to all ${t.ch}.`); break; }
   if (out.audio.length && out.copyAudio && (s.loudness !== 'off' || ceiling(s) != null)) notes.push('Copied audio can’t be normalised. Pick an audio codec on the Audio tab instead.');
   if (s.loudness === 'custom' && !(+s.loudT >= -60 && +s.loudT <= -5)) out.errors.push('The loudness target must be between −60 and −5 LUFS.');
   if (!out.video && !out.audio.length) out.errors.push(v && !c.audio ? 'Nothing to export: video and audio are both off.' : 'There is no audio in this file to convert.');
@@ -361,6 +362,10 @@ function solveGain(s, m) {
   const gain = (s.loudness === 'peak' ? c - m.tp : t != null ? t - m.i : 0) + trim;
   return { gain, limit: c != null && m.tp + gain > c + 0.01 };
 }
+// More than two channels that aren't a surround layout (broadcast splits: mix, commentary, effects…) are measured on 1 and 2 only.
+// Adding all ten together would overstate the level, and FFmpeg's loudness meter refuses channels it can't name.
+const SURROUND = /^(5\.1|5\.1\(side\)|7\.1|7\.1\(wide\)|7\.1\(wide-side\)|quad|quad\(side\)|2\.1|3\.0|4\.0|5\.0|5\.0\(side\)|6\.1|hexagonal)$/;
+const byPair = (t) => t.ch > 2 && !SURROUND.test(t.layout || '');
 function audioPre(p, t) {
   const pre = [];
   const sp = p.video && p.video.speed || 1;
@@ -442,7 +447,7 @@ function buildNativeAudio(info, p, opts) {
 // Loudness and true peak of the given tracks, all in one read of the file. level: measure the result of a planned gain + limiter instead
 function buildMeasure(info, p, tracks, level) {
   const g = tracks.map((i) => {
-    const t = p.audio[i], pre = audioPre(p, t); if (level) pre.push(...levelFilters(p.s, level.gain, level.limit, t.rate), `aresample=${t.rate}`);
+    const t = p.audio[i], pre = audioPre(p, t); if (byPair(t)) pre.push('pan=stereo|c0=c0|c1=c1'); else if (t.ch > 2 && !t.layout) pre.push(`aformat=channel_layouts=${LAYOUT(t.ch)}`); if (level) pre.push(...levelFilters(p.s, level.gain, level.limit, t.rate), `aresample=${t.rate}`);
     return `[0:a:${t.src}]${[...pre, `ebur128@m${i}=framelog=quiet${level ? '' : ':peak=true'}`].join(',')}[m${i}]`;
   });
   return ['-hide_banner', '-nostdin', '-nostats', '-y', ...inputArgs(info, p, { noVideo: true }), '-filter_complex', g.join(';'), ...tracks.flatMap(i => ['-map', `[m${i}]`]), '-f', 'null', '-'].map(String);

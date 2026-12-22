@@ -99,7 +99,7 @@ class Engine {
       }
       info.video.label = codecLabel(vs, info.video);
     }
-    info.audio = j.streams.filter(s => s.codec_type === 'audio').map((s, n) => ({ n, codec: s.codec_name, channels: s.channels || 2, rate: +s.sample_rate || 48000, bits: +s.bits_per_raw_sample || s.bits_per_sample || 0, lang: s.tags && s.tags.language }));
+    info.audio = j.streams.filter(s => s.codec_type === 'audio').map((s, n) => ({ n, codec: s.codec_name, channels: s.channels || 2, layout: s.channel_layout || '', rate: +s.sample_rate || 48000, bits: +s.bits_per_raw_sample || s.bits_per_sample || 0, lang: s.tags && s.tags.language }));
     const tc = [j.format.tags, ...j.streams.map(s => s.tags)].filter(Boolean).map(t => t.timecode || t.TIMECODE).find(Boolean);
     info.timecode = tc || null;
     if (!info.video && !info.audio.length) throw new Error('There is no video or audio in this file.');
