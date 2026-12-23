@@ -112,6 +112,8 @@ function renderJob(light) {
   $('inF').textContent = i && !i.video ? 'Audio' : it[0]; $('inM').textContent = i ? [i.video ? it[1] : it.join(' '), i.video && i.video.alpha && 'key', i.audio.length ? `${i.audio.length > 1 ? i.audio.length + ' audio tracks' : i.audio[0].channels + ' ch audio'}` : 'no audio', clock(i.duration)].filter(Boolean).join('   ') : '';
   $('outF').textContent = p ? p.format : '–'; $('outM').textContent = p ? [p.codec, p.container, p.audio].filter(Boolean).join('   ') : '';
   const notes = []; if (j.state === 'unreadable') notes.push([j.error, 1]); if (j.warn) notes.push([j.warn, 1]); if (p) { p.errors.forEach(x => notes.push([x, 1])); const x = xpIssue(j.s); if (x) notes.push([x, 1]); p.notes.forEach(x => notes.push([x, 0])); }
+  for (const l of (j.state === 'done' && j.levels) || []) if (l.short != null) { notes.push([`The sound only reached ${l.short.toFixed(1)} LUFS, not the target, because the max level held it back. Lower the target or raise the max level in Match audio levels.`.replace(/-/g, '−'), 1]); break; }
+  if (j.state !== 'done' && S.o.norm.on && j.info && j.info.audio.length && normClash(S.o.norm.loudness, S.o.norm.loudT, S.o.norm.maxPeak)) notes.push([clashText(normClash(S.o.norm.loudness, S.o.norm.loudT, S.o.norm.maxPeak)), 1]);
   if (hasBlack(j)) notes.push([blackText(j), 0, j.black.all || j.state === 'running' ? null : () => cutBlack(selected().filter(hasBlack)), n > 1 ? 'Remove from selected' : 'Remove']);
   else if (j.black && !j.black.all && j.cut) notes.push(['Black frames at the start and end are being left out.', 0, j.state === 'running' ? null : () => uncut(j), 'Keep them']);
   if (i && i.video && i.video.vfr) notes.push([`This recording has a variable frame rate (about ${i.video.rate.id}). It will be made constant.`, 0]);
@@ -374,17 +376,21 @@ function settingsBox() {
   updateUI();
 }
 const normText = () => { const n = S.o.norm, t = n.loudness === 'custom' ? n.loudT : n.loudness; return n.loudness === 'peak' ? `peaks at ${n.maxPeak} dB`.replace('-', '−') : `${t} LUFS, max ${n.maxPeak} dB`.replace(/-/g, '−'); };
-function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}` : 'Off'; }
+// Most sound needs its loudest peaks well above its average loudness: about 8 dB for speech, 10 or more for music and sport.
+// A target closer to the maximum level than that can't be reached without squashing the sound flat.
+const GAP = 8, normClash = (loud, t, m) => { const want = loud === 'custom' ? +t : ['peak', 'off'].includes(loud) ? null : +loud; return want != null && want > m - GAP ? { want, m, best: m - GAP } : null; };
+const clashText = (c) => `${c.want} LUFS with nothing above ${c.m} dB can’t be reached with normal sound, which needs its peaks about ${GAP} dB above its loudness. Files will fall short of the target and sound squashed. To reach ${c.want} LUFS, set the max level to ${Math.min(0, c.want + GAP)} dB or higher${c.want + GAP > 0 ? ', or choose a quieter target' : ''}.`.replace(/-/g, '−');
+function normUI() { const n = S.o.norm; $('normDot').classList.toggle('on', n.on); $('normText').textContent = n.on ? `All files: ${normText()}${normClash(n.loudness, n.loudT, n.maxPeak) ? '. Target too loud for the max level' : ''}` : 'Off'; }
 function blackUI() { const l = S.jobs.filter(j => hasBlack(j) && !j.black.all && j.state === 'ready'); $('blackbar').hidden = !l.length; $('blackText').textContent = `In ${l.length} ${l.length === 1 ? 'file' : 'files'}`; $('blackAll').textContent = l.length > 1 ? 'Remove from all' : 'Remove'; $('blackAll').onclick = () => cutBlack(l); }
 function smallUI() { $('smallBtn').setAttribute('aria-checked', String(S.o.small)); $('smallDot').classList.toggle('on', S.o.small); $('smallText').textContent = S.o.small ? 'On: drops wasted space' : 'Off'; $('smallBtn').title = 'ProRes 4444 becomes 422 HQ when the source has no key or extra colour to keep. PNG and TIFF pictures are packed tighter (slower, identical pictures). Other formats are left alone.'; }
 async function setSmall() { S.o.small = !S.o.small; persist(); smallUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); }
 function normBox() {
   const n = S.o.norm, how = el('select', {}, LOUD.map(([v, t]) => el('option', { value: v, selected: v === n.loudness }, t)));
   const tgt = el('input', { type: 'number', min: -60, max: -5, step: 0.5, value: n.loudT }), max = el('input', { type: 'number', min: -20, max: 0, step: 0.5, value: n.maxPeak });
-  const tr = row('Target (LUFS)', tgt, 'Closer to zero is louder.'); const show = () => { tr.hidden = how.value !== 'custom'; }; how.onchange = show; show();
+  const warn = el('p', { class: 'bad', role: 'status' }), tr = row('Target (LUFS)', tgt, 'Closer to zero is louder.'); const show = () => { tr.hidden = how.value !== 'custom'; const c = normClash(how.value, tgt.value, +max.value); warn.hidden = !c; if (c) warn.textContent = clashText(c); }; how.onchange = tgt.oninput = max.oninput = show; show();
   const set = async (on) => { if (on) { const t = +tgt.value, m = +max.value; if (how.value === 'custom' && !(t >= -60 && t <= -5)) { tgt.style.borderColor = 'var(--red)'; return false; } if (max.value === '' || !(m >= -20 && m <= 0)) { max.style.borderColor = 'var(--red)'; return false; } S.o.norm = { on: true, loudness: how.value, loudT: t || -18, maxPeak: m }; } else S.o.norm = { ...n, on: false };
     persist(); normUI(); await Promise.all(S.jobs.filter(j => j.state !== 'running').map(replan)); renderAll(true); };
-  modal('Match audio levels', el('div', {}, el('p', {}, 'Every file in the queue comes out at the same loudness, including files you add later and anything from a watch folder.'), row('Level', how), tr, row('Max level (dB)', max, 'From −20 to 0. Sound never goes above this (true peak, dBTP).')), [...(n.on ? [['Turn off', () => set(false)]] : []), [n.on ? 'Update' : 'Match all files', () => set(true)]]);
+  modal('Match audio levels', el('div', {}, el('p', {}, 'Every file in the queue comes out at the same loudness, including files you add later and anything from a watch folder.'), row('Level', how), tr, row('Max level (dB)', max, 'From −20 to 0. Sound never goes above this (true peak, dBTP).'), warn), [...(n.on ? [['Turn off', () => set(false)]] : []), [n.on ? 'Update' : 'Match all files', () => set(true)]]);
 }
 async function installUpdate() { try { await call(window.tx.installUpdate); } catch (e) { $('toast').hidden = true; modal('Update', e.message); } }
 function updateUI() {
