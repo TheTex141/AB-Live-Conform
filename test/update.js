@@ -6,7 +6,7 @@ const T = fs.mkdtempSync(path.join(os.tmpdir(), 'upd-'));
 if (process.argv[2] === 'swap') {                     // stands in for the running app: start the update, then exit
   const a = JSON.parse(process.argv[3]); console.log(U.install(a.file, { getPath: () => a.exe }, a.fl, false)); process.exit(0);
 }
-const until = async (ok, what) => { for (let i = 0; i < 180; i++) { if (ok()) return; await new Promise(r => setTimeout(r, 1000)); } throw new Error('Timed out: ' + what); };
+const until = async (ok, what, secs = 180) => { for (let i = 0; i < secs; i++) { if (ok()) return; await new Promise(r => setTimeout(r, 1000)); } throw new Error('Timed out: ' + what); };
 const swap = (o, env) => execFileSync(process.execPath, [__filename, 'swap', JSON.stringify(o)], { stdio: 'inherit', env: { ...process.env, ...env } });
 (async () => {
   if (process.platform === 'darwin') {
@@ -27,7 +27,8 @@ const swap = (o, env) => execFileSync(process.execPath, [__filename, 'swap', JSO
     const where = () => roots.flatMap(r => ['AB LIVE Conform', 'AB LIVE Transcoder'].map(n => path.join(r, n, 'resources', 'app.asar'))).find(f => fs.existsSync(f)) || '';
     // start from the last version published under the old name
     execFileSync('gh', ['release', 'download', 'v1.2.0', '-R', process.env.GITHUB_REPOSITORY, '-p', '*win-x64.exe', '-D', T], { stdio: 'inherit' });
-    swap({ file: path.join(T, fs.readdirSync(T).find(n => /win-x64\.exe$/.test(n))), fl: 'win' }); await until(where, 'old version'); await new Promise(r => setTimeout(r, 8000));
+    const old1 = path.join(T, fs.readdirSync(T).find(n => /win-x64\.exe$/.test(n)));       // GitHub's Windows machines are sometimes slow to install: allow longer, and try once more
+    swap({ file: old1, fl: 'win' }); try { await until(where, 'old version', 300); } catch { console.log('old version slow to install, trying again'); swap({ file: old1, fl: 'win' }); await until(where, 'old version', 420); } await new Promise(r => setTimeout(r, 8000));
     const dir = path.resolve(where(), '..', '..'), exes = () => fs.readdirSync(dir).filter(n => /^AB LIVE .*\.exe$/.test(n)); console.log('old version installed:', dir, exes());
     for (const k of ['upgrade from Transcoder 1.2.0', 'update over it']) { const old = where(); if (old) fs.writeFileSync(old, 'old'); swap({ file: set, fl: 'win' }); await until(() => where() && fs.statSync(where()).size > 10000, k); await new Promise(r => setTimeout(r, 8000)); const at = path.resolve(where(), '..', '..'), l = fs.readdirSync(at).filter(n => /^AB LIVE .*\.exe$/.test(n)); console.log('update ok: installer,', k, at, l); if (String(l) !== 'AB LIVE Conform.exe') throw new Error('wrong programs left behind: ' + l); }
   }
