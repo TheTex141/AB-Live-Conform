@@ -344,8 +344,18 @@ window.tx.on('job:progress', (d) => { const j = S.jobs.find(x => x.id === d.id);
 function renderFoot() {
   const b = $('startBtn'), n = S.jobs.filter(runnable).length; b.textContent = S.running ? 'Stop' : 'Start'; b.classList.toggle('stop', S.running); b.disabled = !S.running && !n; $('allBtn').disabled = S.running || !S.jobs.some(j => j.info);
   const run = S.jobs.filter(j => j.state === 'running'); let t, f = 0;
-  if (S.running) { const l = S.jobs.filter(j => (S.batch || []).includes(j.id)); f = l.reduce((a, j) => a + (j.state === 'done' || j.state === 'failed' ? 1 : (j.pct || 0) / 100), 0) / Math.max(1, l.length); const d = l.filter(j => ['done', 'failed'].includes(j.state)).length; t = `${Math.min(l.length, d + 1)} of ${l.length}` + (run[0] ? `   ${run[0].stage} ${run[0].name}` : '') + (run[0] && run[0].fps ? `   ${Math.round(run[0].fps)} fps` : ''); window.tx.busy(f); }
-  else { const d = S.jobs.filter(j => j.state === 'done').length; t = n ? `${n} ${n === 1 ? 'file' : 'files'} ready` : d ? 'All done' : S.jobs.length ? 'Nothing ready to start' : 'Add files to begin'; f = !n && d ? 1 : 0; }
+  if (S.running) {
+    // progress by length of material, not by file count: a 30-minute clip is most of the work next to a few stings
+    const l = S.jobs.filter(j => (S.batch || []).includes(j.id)), len = (j) => Math.max(1, (j.plan && j.plan.outDur) || 1), fin = (j) => j.state === 'done' || j.state === 'failed';
+    const all = l.reduce((a, j) => a + len(j), 0), got = l.reduce((a, j) => a + (fin(j) ? len(j) : len(j) * (j.pct || 0) / 100), 0); f = got / Math.max(1, all);
+    const d = l.filter(fin).length; t = `${Math.min(l.length, d + 1)} of ${l.length}` + (run[0] ? `   ${run[0].stage} ${run[0].name}` : '') + (run[0] && run[0].fps ? `   ${Math.round(run[0].fps)} fps` : '');
+    // time left: the speed so far over the whole batch, smoothed so it doesn't jump about. Not shown until there is enough to go on.
+    const now = Date.now(), E = S.eta || (S.eta = { t0: now, got0: got, left: null, at: 0 }), secs = (now - E.t0) / 1000, speed = (got - E.got0) / Math.max(secs, 0.001);
+    if (secs > 10 && got - E.got0 > 0.5 && speed > 0 && now - E.at > 900) { const raw = (all - got) / speed; E.left = E.left == null ? raw : E.left + (raw - E.left) * 0.25; E.at = now; }
+    if (E.left != null && f < 1) { const sec = Math.max(1, E.left - (now - E.at) / 1000); t += `   ${sec < 60 ? 'Under a minute' : `About ${clock(sec < 600 ? Math.ceil(sec / 10) * 10 : Math.ceil(sec / 60) * 60)}`} left`; } else if (secs > 2 && f < 1) t += '   Working out time left';
+    window.tx.busy(f);
+  }
+  else { S.eta = null; const d = S.jobs.filter(j => j.state === 'done').length; t = n ? `${n} ${n === 1 ? 'file' : 'files'} ready` : d ? 'All done' : S.jobs.length ? 'Nothing ready to start' : 'Add files to begin'; f = !n && d ? 1 : 0; }
   $('ovText').textContent = t; $('ovBar').style.width = f * 100 + '%';
   drawDest();
 }
