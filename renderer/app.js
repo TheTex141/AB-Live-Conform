@@ -85,8 +85,8 @@ function renderQueue() {
   const top = l.scrollTop;
   l.replaceChildren(...S.jobs.map(j => {
     const p = j.plan, v = j.info && j.info.video;
-    const st = { reading: ['Reading…', ''], ready: [p ? (p.errors.length ? p.errors[0] : `To ${p.format} ${p.codec}`) : '', p && p.errors.length ? 'bad' : ''], waiting: ['Waiting', ''], running: [runText(j), 'run'], done: [`Done in ${clock(j.seconds || 0)}, ${bytes(j.bytes || 0)}`, 'ok'], failed: [j.error, 'bad'], unreadable: [j.error, 'bad'] }[j.state];
-    const e = el('div', { class: 'qi' + (S.sel.has(j.id) ? ' sel' : ''), role: 'option', 'aria-selected': String(S.sel.has(j.id)), title: j.path, onclick: (ev) => pick(j, ev) },
+    const st = { reading: ['Reading…', ''], ready: [p ? (p.errors.length ? p.errors[0] : `To ${p.format} ${p.codec}`) : '', p && p.errors.length ? 'bad' : ''], waiting: [S.jobs.find(x => x.state === 'waiting') === j ? 'Up next' : 'Waiting', ''], running: [runText(j), 'run'], done: [`Done in ${clock(j.seconds || 0)}, ${bytes(j.bytes || 0)}`, 'ok'], failed: [j.error, 'bad'], unreadable: [j.error, 'bad'] }[j.state];
+    const e = el('div', { class: 'qi' + (S.sel.has(j.id) ? ' sel' : ''), role: 'option', 'aria-selected': String(S.sel.has(j.id)), title: j.path, draggable: 'true', onclick: (ev) => pick(j, ev), oncontextmenu: (ev) => qMenu(j, ev), ondragstart: (ev) => qDragStart(j, ev), ondragend: qDragEnd },
       el('div', { class: 'th' }, j.thumb ? el('img', { src: j.thumb, alt: '' }) : v || !j.info ? '' : 'Audio'),
       el('div', { style: 'min-width:0' }, el('div', { class: 'n' }, j.name), el('div', { class: 's' }, j.info ? inText(j.info).join(' ') : ' '), el('div', { class: 'st ' + st[1], title: st[0] }, st[0])),
       el('button', { class: 'x', 'aria-label': 'Remove ' + j.name, title: 'Remove', onclick: (ev) => { ev.stopPropagation(); remove(j); } }, '×'));
@@ -95,6 +95,39 @@ function renderQueue() {
   }));
   l.scrollTop = top;
 }
+// ---- queue order: the queue runs top to bottom, so moving a file up makes it run sooner ----
+const notStarted = (j) => !['running', 'done'].includes(j.state);
+function moveJobs(ids, where) {
+  const set = new Set(ids), moving = S.jobs.filter(j => set.has(j.id)); if (!moving.length) return;
+  let rest = S.jobs.filter(j => !set.has(j.id)), at;
+  if (where === 'next') { at = rest.findIndex(notStarted); if (at < 0) at = rest.length; }
+  else if (where === 'bottom') at = rest.length;
+  else if (where === 'up' || where === 'down') { const first = S.jobs.indexOf(moving[0]), last = S.jobs.indexOf(moving[moving.length - 1]); at = where === 'up' ? Math.max(0, rest.indexOf(S.jobs[first - 1])) : (last + 1 < S.jobs.length ? rest.indexOf(S.jobs[last + 1]) + 1 : rest.length); }
+  else at = Math.max(0, Math.min(rest.length, where));
+  rest.splice(at, 0, ...moving); S.jobs = rest; renderAll(true);
+}
+function closeMenu() { const m = document.getElementById('qmenu'); if (m) m.remove(); }
+function qMenu(j, ev) {
+  ev.preventDefault(); if (!S.sel.has(j.id)) pick(j);
+  const ids = S.jobs.filter(x => S.sel.has(x.id)).map(x => x.id), n = ids.length, many = n > 1 ? ` (${n} files)` : '';
+  const item = (label, fn, off) => el('button', { role: 'menuitem', disabled: !!off, onclick: () => { closeMenu(); fn(); } }, label);
+  const i = S.jobs.findIndex(x => ids.includes(x.id)), last = S.jobs.map(x => ids.includes(x.id)).lastIndexOf(true);
+  const m = el('div', { id: 'qmenu', class: 'qmenu', role: 'menu' },
+    item('Prioritise – do next' + many, () => moveJobs(ids, 'next'), !S.jobs.some(x => ids.includes(x.id) && notStarted(x))),
+    item('Move up', () => moveJobs(ids, 'up'), i <= 0), item('Move down', () => moveJobs(ids, 'down'), last >= S.jobs.length - 1),
+    item('Move to the bottom', () => moveJobs(ids, 'bottom'), last >= S.jobs.length - 1), el('hr'),
+    item('Remove' + many, () => S.jobs.filter(x => ids.includes(x.id)).forEach(remove)));
+  document.body.append(m); const r = m.getBoundingClientRect();
+  m.style.left = Math.min(ev.clientX, innerWidth - r.width - 6) + 'px'; m.style.top = Math.min(ev.clientY, innerHeight - r.height - 6) + 'px'; m.querySelector('button:not([disabled])')?.focus();
+}
+addEventListener('mousedown', (e) => { if (!e.target.closest('#qmenu')) closeMenu(); }); addEventListener('blur', closeMenu); addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); }, true);
+// drag to reorder: drags inside the list never open the "drop files" overlay
+// no redraw when a drag starts: it would cancel the drag
+function qDragStart(j, ev) { if (!S.sel.has(j.id)) { S.sel = new Set([j.id]); S.lead = j.id; document.querySelectorAll('.qi.sel').forEach(x => x.classList.remove('sel')); j.el.classList.add('sel'); } S.qdrag = S.jobs.filter(x => S.sel.has(x.id)).map(x => x.id); ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('application/x-conform-queue', '1'); }
+function qDragEnd() { S.qdrag = null; document.querySelectorAll('.qi.dropB,.qi.dropA').forEach(x => x.classList.remove('dropB', 'dropA')); }
+function qDropAt(ev) { const t = ev.target.closest && ev.target.closest('.qi'); if (!t) return { el: null, at: S.jobs.length }; const j = S.jobs.find(x => x.el === t), r = t.getBoundingClientRect(), after = ev.clientY > r.top + r.height / 2; return { el: t, after, at: S.jobs.indexOf(j) + (after ? 1 : 0) }; }
+$('qlist').addEventListener('dragover', (ev) => { if (!S.qdrag) return; ev.preventDefault(); ev.stopPropagation(); ev.dataTransfer.dropEffect = 'move'; document.querySelectorAll('.qi.dropB,.qi.dropA').forEach(x => x.classList.remove('dropB', 'dropA')); const d = qDropAt(ev); if (d.el) d.el.classList.add(d.after ? 'dropA' : 'dropB'); });
+$('qlist').addEventListener('drop', (ev) => { if (!S.qdrag) return; ev.preventDefault(); ev.stopPropagation(); const { at } = qDropAt(ev), ids = S.qdrag, before = S.jobs.slice(0, at).filter(x => ids.includes(x.id)).length; qDragEnd(); moveJobs(ids, at - before); });
 const runText = (j) => `${j.stage || 'Starting'} ${j.pct ? Math.floor(j.pct) + '%' : ''}${j.eta > 1 ? `, ${clock(j.eta)} left` : ''}`;
 function pick(j, ev) {
   if (ev && ev.shiftKey && S.lead) { const a = S.jobs.findIndex(x => x.id === S.lead), b = S.jobs.indexOf(j); S.sel = new Set(S.jobs.slice(Math.min(a, b), Math.max(a, b) + 1).map(x => x.id)); }
@@ -440,12 +473,13 @@ for (const k of ['inT', 'outT']) $(k).onchange = (e) => change({ [k]: e.target.v
 $('destSel').onchange = (e) => { const v = e.target.value; if (v === '+') { drawDest(true); chooseDest(); } else setDest(v); };
 $('destBtn').onclick = () => chooseDest();
 $('template').onchange = (e) => { S.o.template = e.target.value.trim() || '{name}_{format}_{codec}'; e.target.value = S.o.template; persist(); };
-let depth = 0; addEventListener('dragenter', (e) => { e.preventDefault(); depth++; $('dragover').hidden = false; }); addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; $('dragover').hidden = true; } }); addEventListener('dragover', (e) => e.preventDefault());
-addEventListener('drop', (e) => { e.preventDefault(); depth = 0; $('dragover').hidden = true; const l = [...e.dataTransfer.files].map(f => window.tx.pathFor(f)).filter(Boolean); if (l.length) addPaths(l); });
+let depth = 0; addEventListener('dragenter', (e) => { e.preventDefault(); if (S.qdrag) return; depth++; $('dragover').hidden = false; }); addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; $('dragover').hidden = true; } }); addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); if (S.qdrag) return qDragEnd(); depth = 0; $('dragover').hidden = true; const l = [...e.dataTransfer.files].map(f => window.tx.pathFor(f)).filter(Boolean); if (l.length) addPaths(l); });
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape') $('modal').hidden = true; if (!$('modal').hidden) { if (e.key === 'Enter') { const g = $('mbox').querySelector('[data-go]'); if (g && e.target.tagName === 'INPUT') g.click(); } return; }
   if ((e.metaKey || e.ctrlKey) && e.key === 'o') { e.preventDefault(); addFiles(); } if (/INPUT|SELECT/.test(e.target.tagName) && e.target.type !== 'range') return;
   if (e.key === 'i') mark('inT'); if (e.key === 'o' && !e.metaKey && !e.ctrlKey) mark('outT'); if ((e.metaKey || e.ctrlKey) && e.key === 'a') { e.preventDefault(); S.sel = new Set(S.jobs.map(j => j.id)); renderAll(true); }
+  if (e.target.id === 'qlist' && e.altKey && /^Arrow(Up|Down)$/.test(e.key)) { e.preventDefault(); return moveJobs(selected().map(j => j.id), e.key === 'ArrowUp' ? 'up' : 'down'); }
   if (e.target.id === 'qlist') { if (e.key === 'Delete' || e.key === 'Backspace') selected().forEach(remove); const n = S.jobs.findIndex(j => j.id === S.lead) + (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0); if (/^Arrow(Up|Down)$/.test(e.key) && S.jobs[n]) { e.preventDefault(); pick(S.jobs[n]); } }
 });
 (async () => {
